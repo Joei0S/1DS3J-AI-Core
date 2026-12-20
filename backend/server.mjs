@@ -8,6 +8,7 @@ const MODEL = process.env.OPENAI_MODEL;
 const MAX_BODY_BYTES = 12 * 1024;
 const WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 12;
+const UPSTREAM_TIMEOUT_MS = 45_000;
 const requestCounts = new Map();
 
 function sendJson(response, status, payload) {
@@ -35,10 +36,18 @@ async function readJson(request) {
   for await (const chunk of request) {
     body += chunk;
     if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) {
-      throw new Error("Request is too large.");
+      const error = new Error("Request is too large.");
+      error.statusCode = 413;
+      throw error;
     }
   }
-  return JSON.parse(body);
+  try {
+    return JSON.parse(body);
+  } catch {
+    const error = new Error("Request body must be valid JSON.");
+    error.statusCode = 400;
+    throw error;
+  }
 }
 
 function extractOutputText(data) {
@@ -58,6 +67,7 @@ const server = http.createServer(async (request, response) => {
     return sendJson(response, 200, {
       status: "ok",
       service: "1DS3J-local-ai-bridge",
+      provider: "openai",
       configured: Boolean(API_KEY && MODEL)
     });
   }
@@ -68,7 +78,7 @@ const server = http.createServer(async (request, response) => {
 
   if (!API_KEY || !MODEL) {
     return sendJson(response, 503, {
-      error: "The local AI bridge needs its server-side OpenAI configuration."
+      error: "AI is not configured yet. The bridge needs an approved server-side API key and model."
     });
   }
 
@@ -85,23 +95,37 @@ const server = http.createServer(async (request, response) => {
       return sendJson(response, 413, { error: "Message is too long. Keep it under 4,000 characters." });
     }
 
-    const apiResponse = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${API_KEY}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: MODEL,
-        instructions: "You are the language model behind 1DS3J, a helpful personal AI assistant. Be clear, honest, respectful, and concise. Do not claim to control the user's device or perform actions that were not actually executed.",
-        input: message,
-        store: false
-      })
-    });
+    let apiResponse;
+    try {
+      apiResponse = await fetch("https://api.openai.com/v1/responses", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${API_KEY}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: MODEL,
+          instructions: "You are the language model behind 1DS3J, a helpful personal AI assistant. Be clear, honest, respectful, and concise. Do not claim to control the user's device or perform actions that were not actually executed.",
+          input: message,
+          store: false
+        }),
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+      });
+    } catch (error) {
+      const timedOut = error?.name === "TimeoutError";
+      return sendJson(response, 502, {
+        error: timedOut
+          ? "The AI provider took too long to respond. Please try again."
+          : "Could not reach the AI provider. Check the bridge device's internet connection."
+      });
+    }
 
     const responseData = await apiResponse.json().catch(() => ({}));
     if (!apiResponse.ok) {
-      const safeMessage = responseData.error?.message || "The AI provider could not complete the request.";
+      const providerMessage = responseData.error?.message;
+      const safeMessage = typeof providerMessage === "string" && providerMessage.length < 240
+        ? providerMessage
+        : "The AI provider rejected the request. Check the server configuration and API account status.";
       return sendJson(response, apiResponse.status, { error: safeMessage });
     }
 
@@ -109,10 +133,9 @@ const server = http.createServer(async (request, response) => {
     if (!text) return sendJson(response, 502, { error: "The AI provider returned no text response." });
     return sendJson(response, 200, { text });
   } catch (error) {
-    const message = error instanceof SyntaxError
-      ? "Request body must be valid JSON."
-      : error.message || "Unexpected local bridge error.";
-    return sendJson(response, 400, { error: message });
+    return sendJson(response, error.statusCode || 500, {
+      error: error.message || "Unexpected local bridge error."
+    });
   }
 });
 
