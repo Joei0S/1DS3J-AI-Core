@@ -5,6 +5,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -155,17 +157,11 @@ class MainActivity : Activity() {
         val eyebrow = label("1DS3J INTELLIGENCE CORE", 10f, CYAN, true)
         eyebrow.gravity = Gravity.START
         hero.addView(eyebrow)
-        val orb = TextView(this).apply {
-            text = "✳"
-            textSize = 48f
+        val orb = AnimatedOrbView(this)
+        hero.addView(orb, LinearLayout.LayoutParams(dp(150), dp(150)).apply {
             gravity = Gravity.CENTER
-            setTextColor(CYAN)
-            background = rounded(Color.rgb(22, 64, 78), dp(60), Color.rgb(53, 137, 153))
-        }
-        hero.addView(orb, LinearLayout.LayoutParams(dp(92), dp(92)).apply {
-            gravity = Gravity.CENTER
-            topMargin = dp(10)
-            bottomMargin = dp(12)
+            topMargin = dp(4)
+            bottomMargin = dp(8)
         })
         hero.addView(label("Ready to think with you", 19f, TEXT, true))
         hero.addView(label("Interface online  •  AI provider needs configuration", 11f, MUTED))
@@ -228,6 +224,7 @@ class MainActivity : Activity() {
                 conversation.text = chatTranscript.toString()
                 input.text.clear()
                 sendButtonState(false)
+                AssistantStateBus.set(AssistantState.THINKING)
                 aiExecutor.execute {
                     try {
                         val reply = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).sendMessage(message)
@@ -235,6 +232,10 @@ class MainActivity : Activity() {
                             chatTranscript.append("\n\n1DS3J\n").append(reply)
                             conversation.text = chatTranscript.toString()
                             sendButtonState(true)
+                            AssistantStateBus.set(AssistantState.SPEAKING)
+                            Handler(Looper.getMainLooper()).postDelayed({
+                                AssistantStateBus.set(AssistantState.IDLE)
+                            }, 1600L)
                         }
                     } catch (error: Exception) {
                         runOnUiThread {
@@ -242,6 +243,7 @@ class MainActivity : Activity() {
                             chatTranscript.append("\n\nSYSTEM\n").append(reason)
                             conversation.text = chatTranscript.toString()
                             sendButtonState(true)
+                            AssistantStateBus.set(AssistantState.IDLE)
                         }
                     }
                 }
