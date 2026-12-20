@@ -195,7 +195,7 @@ const server = http.createServer(async (request, response) => {
       }));
       const successful = results.filter(item => item.ok);
       if (!successful.length) return sendJson(response, 502, { error: results.map(item => item.provider + ": " + item.error).join("\n") });
-      const combined = successful.map(item => "[" + item.provider.toUpperCase() + "]\\n" + item.text).join("\n\n----------------\n\n");
+      const combined = successful.map(item => "[" + item.provider.toUpperCase() + "]\n" + item.text).join("\n\n----------------\n\n");
       return sendJson(response, 200, { text: combined, mode, results });
     }
 
