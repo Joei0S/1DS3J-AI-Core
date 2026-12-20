@@ -20,6 +20,7 @@ class ControllerCommandInterpreter {
             .lowercase()
             .replace(Regex("[^a-z0-9 ]"), " ")
             .replace(Regex("\\s+"), " ")
+            .trim()
             .removePolitePrefix()
 
         val destination = when {
