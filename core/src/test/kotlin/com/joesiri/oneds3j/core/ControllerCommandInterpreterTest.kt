@@ -41,4 +41,18 @@ class ControllerCommandInterpreterTest {
     fun rejectsBlankCommand() {
         assertFalse(interpreter.interpret("   ").understood)
     }
+
+    @Test
+    fun understandsConversationalNavigationToSettings() {
+        val result = interpreter.interpret("Can you take me to settings?")
+        assertTrue(result.understood)
+        assertEquals(AppDestination.SETTINGS, result.destination)
+    }
+
+    @Test
+    fun understandsSwitchToAiLab() {
+        val result = interpreter.interpret("please switch to AI Lab")
+        assertTrue(result.understood)
+        assertEquals(AppDestination.LAB, result.destination)
+    }
 }
