@@ -31,6 +31,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Validate local AI bridge JavaScript
+        run: node --check backend/server.mjs
       - name: Run core tests
         run: gradle :core:test
       - name: Build debug APK
