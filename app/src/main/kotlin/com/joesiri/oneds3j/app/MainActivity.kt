@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -189,7 +190,7 @@ class MainActivity : Activity() {
         val providerCard = card()
         providerCard.addView(label("PROVIDER", 10f, CYAN, true).apply { gravity = Gravity.START })
         providerCard.addView(label("OpenAI via your local bridge", 15f, TEXT, true).apply { gravity = Gravity.START })
-        providerCard.addView(label("Your API key stays on the bridge server, not inside this APK.", 11f, MUTED).apply { gravity = Gravity.START })
+        providerCard.addView(label("Your API key is encrypted on this device and sent to your local bridge for each request.", 11f, MUTED).apply { gravity = Gravity.START })
         pageHost.addView(providerCard)
 
         val conversation = TextView(this).apply {
@@ -223,11 +224,19 @@ class MainActivity : Activity() {
                 chatTranscript.append("\n\nYOU\n").append(message)
                 conversation.text = chatTranscript.toString()
                 input.text.clear()
+                val secretStore = ApiSecretStore(this)
+                val apiKey = secretStore.apiKey
+                val model = secretStore.model
+                if (apiKey.isBlank()) {
+                    chatTranscript.append("\n\nSYSTEM\nAdd your API secret in Settings → API Secret Manager.")
+                    conversation.text = chatTranscript.toString()
+                    return@actionButton
+                }
                 sendButtonState(false)
                 AssistantStateBus.set(AssistantState.THINKING)
                 aiExecutor.execute {
                     try {
-                        val reply = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).sendMessage(message)
+                        val reply = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).sendMessage(message, apiKey, model)
                         runOnUiThread {
                             chatTranscript.append("\n\n1DS3J\n").append(reply)
                             conversation.text = chatTranscript.toString()
@@ -342,7 +351,7 @@ class MainActivity : Activity() {
         box.addView(bridgeStatus, matchWidth().apply { topMargin = dp(10); bottomMargin = dp(10) })
         box.addView(checkButton, matchWidth())
         pageHost.addView(box)
-        statusCard("ONLINE BRAIN", "OpenAI Responses API", "Requires an approved API key and model configured on the local bridge.")
+        statusCard("ONLINE BRAIN", "OpenAI Responses API", "Uses the API secret saved in Settings and sends it to the local bridge per request.")
         statusCard("OFFLINE BRAIN", "Not installed yet", "The hybrid routing foundation exists; a local model runtime still needs to be added.")
         statusCard("APP CONTROLLER", "Navigation available", "Only supported in-app navigation commands are active.")
     }
@@ -350,8 +359,16 @@ class MainActivity : Activity() {
     private fun settingsPage() {
         addText("System Settings", 24f, TEXT, true, dp(5))
         addText("Clear controls. No hidden background access.", 13f, MUTED, false, dp(14))
+        val apiCard = card()
+        apiCard.addView(label("ONLINE AI PROVIDER", 10f, CYAN, true).apply { gravity = Gravity.START })
+        apiCard.addView(label(if (ApiSecretStore(this).apiKey.isNotBlank()) "API secret saved securely" else "API secret not configured", 14f, TEXT, true).apply { gravity = Gravity.START })
+        apiCard.addView(label("Add a new key, replace an old key, choose a model, or test the connection.", 11f, MUTED).apply { gravity = Gravity.START })
+        apiCard.addView(actionButton("OPEN API SECRET MANAGER", CYAN) {
+            startActivity(Intent(this, ApiSettingsActivity::class.java))
+        }, matchWidth())
+        pageHost.addView(apiCard)
         statusCard("APPEARANCE", "Night interface", "Graphite surfaces, readable text, and cyan highlights.")
-        statusCard("PRIVACY", "Local bridge design", "The API key is not stored in the Android app.")
+        statusCard("PRIVACY", "Encrypted local secret", "API key is encrypted with Android Keystore and sent only to the local bridge for provider requests.")
         statusCard("PERMISSIONS", "User controlled", "Microphone and device actions require separate permission flows.")
         statusCard("ABOUT", "1DS3J AI • v0.3.0", "An evolving personal assistant project.")
     }

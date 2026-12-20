@@ -5,8 +5,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Calls the local 1DS3J bridge. The OpenAI secret stays in the bridge process,
- * never in this Android application.
+ * Calls the local 1DS3J bridge. The API secret is encrypted at rest by ApiSecretStore
+ * and sent to this loopback bridge only for the active provider request.
  */
 data class BridgeHealth(val online: Boolean, val configured: Boolean)
 
@@ -29,13 +29,41 @@ class OpenAiBackendClient(private val endpoint: String) {
             val json = JSONObject(body)
             return BridgeHealth(
                 online = json.optString("status") == "ok",
-                configured = json.optBoolean("configured", false)
+                configured = json.optBoolean("configured", false) || json.optBoolean("acceptsAppSecret", false)
             )
         } finally {
             connection.disconnect()
         }
     }
-    fun sendMessage(message: String): String {
+    fun validateApiKey(apiKey: String, model: String): Boolean {
+        require(apiKey.isNotBlank()) { "API secret is empty." }
+        require(model.isNotBlank() && model.length <= 100) { "Enter a valid model name." }
+        val connection = (URL(endpoint.removeSuffix("/chat") + "/validate-key").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10_000
+            readTimeout = 60_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            connection.outputStream.use {
+                it.write(JSONObject().put("apiKey", apiKey).put("model", model).toString().toByteArray(Charsets.UTF_8))
+            }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (status !in 200..299) {
+                val message = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                throw IllegalStateException(message?.takeIf { it.isNotBlank() } ?: "API validation failed (HTTP $status).")
+            }
+            return true
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun sendMessage(message: String, apiKey: String, model: String): String {
         require(message.isNotBlank()) { "Message cannot be empty." }
         require(endpoint.startsWith("http://127.0.0.1:") || endpoint.startsWith("https://")) {
             "Configure a loopback or HTTPS AI backend URL."
@@ -51,7 +79,12 @@ class OpenAiBackendClient(private val endpoint: String) {
         }
 
         try {
-            val payload = JSONObject().put("message", message).toString()
+            require(apiKey.isNotBlank()) { "Add your API secret in Settings first." }
+            val payload = JSONObject()
+                .put("message", message)
+                .put("apiKey", apiKey)
+                .put("model", model)
+                .toString()
             connection.outputStream.use { output ->
                 output.write(payload.toByteArray(Charsets.UTF_8))
             }

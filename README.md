@@ -21,7 +21,9 @@ The core now defines:
 - `ONLINE_ONLY` — online-first; local fallback can be disabled.
 - Unit tests for routing, fallback, privacy mode, and unavailable providers.
 
-**Important:** This is routing infrastructure, not an actual AI model. A real on-device model runtime and a remote API adapter still need to be integrated. No API key is stored in the repository, and the current Android chat screen is still a UI shell.
+**Current online integration:** Android chat sends messages to the local Node bridge at `127.0.0.1:8787`. The Settings screen includes an API Secret Manager where a user can save, replace, test, or remove an OpenAI API key. The key is encrypted at rest with Android Keystore (AES-GCM), then sent to the local bridge per request. The bridge binds only to `127.0.0.1`, does not persist or log the submitted key, and calls the OpenAI Responses API with `store: false`. The API key is never included in source code or GitHub.
+
+**Important:** This is not yet a full offline AI or voice assistant. The on-device model runtime, Vosk Telugu/English speech recognition, and text-to-speech still need integration.
 
 ## Build and test
 
@@ -41,4 +43,4 @@ app/build/outputs/apk/debug/app-debug.apk
 GitHub Actions builds the APK and uploads it as an artifact named `1DS3J-debug-apk`. Open the repository's Actions tab, select the latest **1DS3J Android APK** run, and download the artifact.
 
 ## Security and privacy
-The core does not access the microphone, network, filesystem, or Android APIs. Offline-only routing does not call the online provider. Any future cloud adapter must keep credentials out of source control and clearly disclose when prompts are sent online. No microphone or device-control permissions are requested by this app foundation.
+The core does not access the microphone, network, filesystem, or Android APIs. API secrets are encrypted locally with Android Keystore and are sent only to the loopback bridge for online requests. Online prompts are sent to the selected provider. The bridge does not store prompts with the provider (`store: false`). API usage may incur separate provider charges. No microphone permission is requested by this update.
