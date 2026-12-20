@@ -20,6 +20,7 @@ class ControllerCommandInterpreter {
             .lowercase()
             .replace(Regex("[^a-z0-9 ]"), " ")
             .replace(Regex("\\s+"), " ")
+            .removePrefix("please ")
 
         val destination = when (normalized) {
             "home", "open home", "go home", "go to home", "show home" -> AppDestination.HOME
