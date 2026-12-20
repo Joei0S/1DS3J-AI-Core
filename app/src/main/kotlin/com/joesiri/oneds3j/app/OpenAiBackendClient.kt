@@ -107,4 +107,58 @@ class OpenAiBackendClient(private val endpoint: String) {
             connection.disconnect()
         }
     }
+
+    fun sendHybridMessage(
+        message: String,
+        mode: String,
+        activeProvider: String,
+        providers: List<AiProviderCredential>
+    ): String {
+        require(mode in setOf("auto", "manual", "all")) { "Unsupported AI mode." }
+        require(providers.isNotEmpty()) { "Configure at least one AI provider in Settings." }
+        require(endpoint.startsWith("http://127.0.0.1:") || endpoint.startsWith("https://")) {
+            "Use a local loopback or HTTPS AI gateway URL."
+        }
+        val payload = JSONObject()
+            .put("message", message)
+            .put("mode", mode)
+            .put("provider", activeProvider)
+        val items = org.json.JSONArray()
+        providers.forEach { item ->
+            items.put(JSONObject()
+                .put("provider", item.provider)
+                .put("apiKey", item.apiKey)
+                .put("model", item.model))
+        }
+        payload.put("providers", items)
+        val connection = (URL(baseUrl() + "/chat").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10_000
+            readTimeout = 90_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = runCatching { JSONObject(body) }.getOrNull()
+            if (status !in 200..299) {
+                throw IllegalStateException(json?.optString("error")?.takeIf { it.isNotBlank() }
+                    ?: "Hybrid AI request failed (HTTP $status).")
+            }
+            return json?.optString("text")?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Hybrid AI returned an empty response.")
+        } finally {
+            connection.disconnect()
+        }
+    }
 }
+
+data class AiProviderCredential(
+    val provider: String,
+    val apiKey: String,
+    val model: String
+)
