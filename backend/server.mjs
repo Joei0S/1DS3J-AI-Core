@@ -4,6 +4,7 @@ const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT || 8787);
 const ENV_API_KEY = process.env.OPENAI_API_KEY || "";
 const ENV_MODEL = process.env.OPENAI_MODEL || "gpt-4.1-mini";
+const CLOUD_GATEWAY_URL = process.env.CLOUD_GATEWAY_URL || "";
 const MAX_BODY_BYTES = 12 * 1024;
 const WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 12;
@@ -49,18 +50,68 @@ async function readJson(request) {
   }
 }
 
-function extractOutputText(data) {
-  for (const item of data.output || []) {
-    if (item.type !== "message") continue;
-    for (const part of item.content || []) {
-      if (part.type === "output_text" && typeof part.text === "string") return part.text;
-    }
-  }
-  return "";
+function providerError(status) {
+  const error = new Error(status === 401
+    ? "The provider rejected this API key. Check or replace the saved key."
+    : status === 429
+      ? "Provider quota, billing, or rate limit reached. Check the account before trying another approved key."
+      : "The AI provider could not complete the request. Check provider, model, and account settings.");
+  error.statusCode = status === 401 ? 401 : status === 429 ? 429 : 502;
+  return error;
 }
 
-async function callProvider(apiKey, model, input, maxOutputTokens = 500) {
+async function callOpenAi(apiKey, model, input, validate = false) {
   const result = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      instructions: "You are the language model behind 1DS3J, a helpful personal AI assistant. Be clear, honest, respectful, and concise. Do not claim to control the user's device or perform actions that were not actually executed.",
+      input,
+      max_output_tokens: validate ? 16 : 700,
+      store: false
+    }),
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+  });
+  const data = await result.json().catch(() => ({}));
+  if (!result.ok) throw providerError(result.status);
+  const text = (data.output || []).flatMap(item => item.content || [])
+    .find(part => part.type === "output_text" && typeof part.text === "string")?.text || "";
+  return text;
+}
+
+async function callGemini(apiKey, model, input, validate = false) {
+  const safeModel = encodeURIComponent(model);
+  const result = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: validate ? "Reply with OK." : input }] }],
+        generationConfig: { maxOutputTokens: validate ? 16 : 700 }
+      }),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+    }
+  );
+  const data = await result.json().catch(() => ({}));
+  if (!result.ok) throw providerError(result.status);
+  return (data.candidates || []).flatMap(candidate => candidate.content?.parts || [])
+    .map(part => part.text || "").join("").trim();
+}
+
+async function callCloudGateway(apiKey, model, input, validate = false) {
+  if (!CLOUD_GATEWAY_URL) {
+    const error = new Error("Cloud gateway is not configured. Set CLOUD_GATEWAY_URL on the trusted gateway host.");
+    error.statusCode = 503;
+    throw error;
+  }
+  if (!CLOUD_GATEWAY_URL.startsWith("https://")) {
+    const error = new Error("Cloud gateway must use HTTPS.");
+    error.statusCode = 400;
+    throw error;
+  }
+  const result = await fetch(CLOUD_GATEWAY_URL, {
     method: "POST",
     headers: {
       "Authorization": `Bearer ${apiKey}`,
@@ -68,34 +119,32 @@ async function callProvider(apiKey, model, input, maxOutputTokens = 500) {
     },
     body: JSON.stringify({
       model,
-      instructions: "You are the language model behind 1DS3J, a helpful personal AI assistant. Be clear, honest, respectful, and concise. Do not claim to control the user's device or perform actions that were not actually executed.",
-      input,
-      max_output_tokens: maxOutputTokens,
-      store: false
+      messages: [{ role: "user", content: validate ? "Reply with OK." : input }],
+      max_tokens: validate ? 16 : 700
     }),
     signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
   });
   const data = await result.json().catch(() => ({}));
-  if (!result.ok) {
-    const status = result.status === 401 ? 401 : result.status === 429 ? 429 : 502;
-    const message = result.status === 401
-      ? "The API key was rejected. Replace it with a valid key."
-      : result.status === 429
-        ? "The provider rejected this request because of quota, billing, or rate limits. Check the API account, then replace the key if needed."
-        : "The AI provider could not complete the request. Check the model and API account.";
-    const error = new Error(message);
-    error.statusCode = status;
-    throw error;
-  }
-  return { data, text: extractOutputText(data) };
+  if (!result.ok) throw providerError(result.status);
+  return data.choices?.[0]?.message?.content || data.output_text || "";
+}
+
+async function callProvider(provider, apiKey, model, input, validate = false) {
+  if (provider === "openai") return callOpenAi(apiKey, model, input, validate);
+  if (provider === "gemini") return callGemini(apiKey, model, input, validate);
+  if (provider === "cloud") return callCloudGateway(apiKey, model, input, validate);
+  const error = new Error("Unsupported provider. Choose openai, gemini, or cloud.");
+  error.statusCode = 400;
+  throw error;
 }
 
 const server = http.createServer(async (request, response) => {
   if (request.method === "GET" && request.url === "/health") {
     return sendJson(response, 200, {
       status: "ok",
-      service: "1DS3J-local-ai-bridge",
-      provider: "openai",
+      service: "1DS3J-hybrid-ai-bridge",
+      providers: ["openai", "gemini", "cloud"],
+      cloudGatewayConfigured: Boolean(CLOUD_GATEWAY_URL),
       configured: Boolean(ENV_API_KEY && ENV_MODEL),
       acceptsAppSecret: true
     });
@@ -112,25 +161,26 @@ const server = http.createServer(async (request, response) => {
 
   try {
     const payload = await readJson(request);
+    const provider = typeof payload.provider === "string" ? payload.provider.trim().toLowerCase() : "openai";
     const apiKey = typeof payload.apiKey === "string" && payload.apiKey.trim()
-      ? payload.apiKey.trim() : ENV_API_KEY;
+      ? payload.apiKey.trim() : (provider === "openai" ? ENV_API_KEY : "");
     const model = typeof payload.model === "string" && payload.model.trim()
-      ? payload.model.trim() : ENV_MODEL;
-    if (!apiKey) return sendJson(response, 503, { error: "Add an API secret in 1DS3J Settings first." });
+      ? payload.model.trim() : (provider === "openai" ? ENV_MODEL : "");
+    if (!apiKey) return sendJson(response, 503, { error: "Save an API secret for the selected provider in 1DS3J Settings." });
     if (!model || model.length > 100) return sendJson(response, 400, { error: "Enter a valid model name." });
 
     if (request.url === "/validate-key") {
-      await callProvider(apiKey, model, "Reply with OK.", 16);
-      return sendJson(response, 200, { valid: true });
+      await callProvider(provider, apiKey, model, "Reply with OK.", true);
+      return sendJson(response, 200, { valid: true, provider });
     }
 
     const message = typeof payload.message === "string" ? payload.message.trim() : "";
     if (!message) return sendJson(response, 400, { error: "Message cannot be empty." });
     if (message.length > 4000) return sendJson(response, 413, { error: "Message is too long. Keep it under 4,000 characters." });
 
-    const result = await callProvider(apiKey, model, message, 700);
-    if (!result.text) return sendJson(response, 502, { error: "The AI provider returned no text response." });
-    return sendJson(response, 200, { text: result.text });
+    const text = await callProvider(provider, apiKey, model, message, false);
+    if (!text) return sendJson(response, 502, { error: "The AI provider returned no text response." });
+    return sendJson(response, 200, { text, provider });
   } catch (error) {
     return sendJson(response, error.statusCode || 502, {
       error: error.message || "Unexpected local bridge error."
@@ -139,5 +189,5 @@ const server = http.createServer(async (request, response) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`1DS3J local AI bridge listening at http://${HOST}:${PORT}`);
+  console.log(`1DS3J hybrid AI bridge listening at http://${HOST}:${PORT}`);
 });
