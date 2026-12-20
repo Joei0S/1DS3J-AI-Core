@@ -55,7 +55,11 @@ function extractOutputText(data) {
 
 const server = http.createServer(async (request, response) => {
   if (request.method === "GET" && request.url === "/health") {
-    return sendJson(response, 200, { status: "ok", service: "1DS3J-local-ai-bridge" });
+    return sendJson(response, 200, {
+      status: "ok",
+      service: "1DS3J-local-ai-bridge",
+      configured: Boolean(API_KEY && MODEL)
+    });
   }
 
   if (request.method !== "POST" || request.url !== "/chat") {
