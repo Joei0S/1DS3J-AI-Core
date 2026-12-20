@@ -5,8 +5,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Calls the local 1DS3J bridge. The OpenAI secret stays in the bridge process,
- * never in this Android application.
+ * Calls the local 1DS3J bridge. The API secret is encrypted at rest by ApiSecretStore
+ * and sent to this loopback bridge only for the active provider request.
  */
 data class BridgeHealth(val online: Boolean, val configured: Boolean)
 
