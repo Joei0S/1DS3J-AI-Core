@@ -11,8 +11,8 @@ data class ControllerResult(
 )
 
 /**
- * A deterministic first-stage command interpreter for safe, in-app navigation.
- * It does not access Android settings, other apps, microphone, or device controls.
+ * Deterministic first-stage interpreter for safe, in-app navigation.
+ * It never accesses Android settings, other apps, microphone, or device controls.
  */
 class ControllerCommandInterpreter {
     fun interpret(command: String): ControllerResult {
@@ -20,52 +20,31 @@ class ControllerCommandInterpreter {
             .lowercase()
             .replace(Regex("[^a-z0-9 ]"), " ")
             .replace(Regex("\\s+"), " ")
-            .removePrefix("please ")
-            .removePrefix("can you ")
-            .removePrefix("could you ")
-            .removePrefix("would you ")
+            .removePolitePrefix()
 
         val destination = when {
-            normalized == "home" ||
-                normalized.endsWith(" open home") ||
-                normalized.endsWith(" go home") ||
-                normalized.endsWith(" go to home") ||
-                normalized.endsWith(" show home") ||
-                normalized.endsWith(" take me home") -> AppDestination.HOME
+            normalized.matchesAlias("home", "open home", "go home", "go to home", "show home", "take me home") ->
+                AppDestination.HOME
 
-            normalized == "chat" ||
-                normalized.endsWith(" open chat") ||
-                normalized.endsWith(" go to chat") ||
-                normalized.endsWith(" show chat") ||
-                normalized.endsWith(" start chat") ||
-                normalized.endsWith(" take me to chat") ||
-                normalized.endsWith(" switch to chat") ||
-                normalized.endsWith(" navigate to chat") -> AppDestination.CHAT
+            normalized.matchesAlias(
+                "chat", "open chat", "go to chat", "show chat", "start chat",
+                "take me to chat", "switch to chat", "navigate to chat"
+            ) -> AppDestination.CHAT
 
-            normalized == "control" ||
-                normalized.endsWith(" open control") ||
-                normalized.endsWith(" go to control") ||
-                normalized.endsWith(" show control") ||
-                normalized.endsWith(" control center") ||
-                normalized.endsWith(" open control center") ||
-                normalized.endsWith(" take me to control") -> AppDestination.CONTROL
+            normalized.matchesAlias(
+                "control", "open control", "go to control", "show control",
+                "control center", "open control center", "take me to control"
+            ) -> AppDestination.CONTROL
 
-            normalized == "lab" ||
-                normalized.endsWith(" open lab") ||
-                normalized.endsWith(" open ai lab") ||
-                normalized.endsWith(" go to lab") ||
-                normalized.endsWith(" go to ai lab") ||
-                normalized.endsWith(" show ai lab") ||
-                normalized.endsWith(" take me to ai lab") ||
-                normalized.endsWith(" switch to ai lab") -> AppDestination.LAB
+            normalized.matchesAlias(
+                "lab", "open lab", "open ai lab", "go to lab", "go to ai lab",
+                "show ai lab", "take me to ai lab", "switch to ai lab"
+            ) -> AppDestination.LAB
 
-            normalized == "settings" ||
-                normalized.endsWith(" open settings") ||
-                normalized.endsWith(" go to settings") ||
-                normalized.endsWith(" show settings") ||
-                normalized.endsWith(" take me to settings") ||
-                normalized.endsWith(" switch to settings") ||
-                normalized.endsWith(" navigate to settings") -> AppDestination.SETTINGS
+            normalized.matchesAlias(
+                "settings", "open settings", "go to settings", "show settings",
+                "take me to settings", "switch to settings", "navigate to settings"
+            ) -> AppDestination.SETTINGS
 
             else -> null
         }
@@ -83,4 +62,12 @@ class ControllerCommandInterpreter {
             )
         }
     }
+
+    private fun String.removePolitePrefix(): String {
+        val prefixes = listOf("please ", "can you ", "could you ", "would you ")
+        return prefixes.firstOrNull { startsWith(it) }?.let { removePrefix(it) } ?: this
+    }
+
+    private fun String.matchesAlias(vararg aliases: String): Boolean =
+        aliases.any { this == it || endsWith(" $it") }
 }
