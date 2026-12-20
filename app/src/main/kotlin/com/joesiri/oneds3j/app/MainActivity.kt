@@ -292,8 +292,42 @@ class MainActivity : Activity() {
 
     private fun labPage() {
         addText("AI Laboratory", 22f, TEXT, true, dp(8))
-        statusCard("BRAIN / LANGUAGE MODEL", "Not connected", "Responsible for understanding and generating answers.")
-        statusCard("CONTROLLER / APP AGENT", "Design stage", "Will interpret app commands and request approval where needed.")
+        addText("Check whether the local bridge and online AI configuration are ready.", 12f, MUTED, false, dp(10))
+        val bridgeStatus = label("Bridge status: not checked", 12f, MUTED).apply {
+            gravity = Gravity.START
+        }
+        val checkButton = actionButton("CHECK BRIDGE", CYAN) {
+            bridgeStatus.text = "Checking local bridge..."
+            bridgeStatus.setTextColor(MUTED)
+            it@actionButton.isEnabled = false
+            aiExecutor.execute {
+                try {
+                    val health = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).checkHealth()
+                    runOnUiThread {
+                        bridgeStatus.text = when {
+                            !health.online -> "Bridge did not return a healthy response."
+                            health.configured -> "Bridge online • OpenAI configuration ready."
+                            else -> "Bridge online • OpenAI API configuration missing."
+                        }
+                        bridgeStatus.setTextColor(if (health.online && health.configured) CYAN else MUTED)
+                        checkButton.isEnabled = true
+                    }
+                } catch (error: Exception) {
+                    runOnUiThread {
+                        bridgeStatus.text = "Bridge unavailable: ${error.message ?: "connection failed"}"
+                        bridgeStatus.setTextColor(MUTED)
+                        checkButton.isEnabled = true
+                    }
+                }
+            }
+        }
+        val bridgeCard = card()
+        bridgeCard.addView(label("LOCAL AI BRIDGE", 11f, CYAN, true))
+        bridgeCard.addView(bridgeStatus)
+        bridgeCard.addView(checkButton, matchWidth())
+        pageHost.addView(bridgeCard)
+        statusCard("BRAIN / LANGUAGE MODEL", "OpenAI bridge", "Online responses require server-side API configuration.")
+        statusCard("CONTROLLER / APP AGENT", "Navigation ready", "Only supported in-app navigation commands are enabled.")
         statusCard("HYBRID ROUTER", "Foundation added", "Online-first and offline-fallback routing contracts exist in the core.")
     }
 
