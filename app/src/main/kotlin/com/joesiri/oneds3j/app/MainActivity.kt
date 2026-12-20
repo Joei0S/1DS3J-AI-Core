@@ -193,7 +193,7 @@ class MainActivity : Activity() {
             setHintTextColor(MUTED)
             setTextColor(TEXT)
             textSize = 15f
-            singleLine = true
+            setSingleLine(true)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = rounded(PANEL_ALT, dp(14))
         }
@@ -206,8 +206,9 @@ class MainActivity : Activity() {
             val result = ControllerCommandInterpreter().interpret(commandInput.text.toString())
             feedback.text = result.message
             feedback.setTextColor(if (result.understood) CYAN else MUTED)
-            if (result.understood && result.destination != null) {
-                val target = when (result.destination) {
+            val destination = result.destination
+            if (result.understood && destination != null) {
+                val target = when (destination) {
                     AppDestination.HOME -> Page.HOME
                     AppDestination.CHAT -> Page.CHAT
                     AppDestination.CONTROL -> Page.CONTROL
