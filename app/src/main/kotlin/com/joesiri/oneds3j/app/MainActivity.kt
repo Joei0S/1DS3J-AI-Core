@@ -351,7 +351,7 @@ class MainActivity : Activity() {
         box.addView(bridgeStatus, matchWidth().apply { topMargin = dp(10); bottomMargin = dp(10) })
         box.addView(checkButton, matchWidth())
         pageHost.addView(box)
-        statusCard("ONLINE BRAIN", "OpenAI Responses API", "Requires an approved API key and model configured on the local bridge.")
+        statusCard("ONLINE BRAIN", "OpenAI Responses API", "Uses the API secret saved in Settings and sends it to the local bridge per request.")
         statusCard("OFFLINE BRAIN", "Not installed yet", "The hybrid routing foundation exists; a local model runtime still needs to be added.")
         statusCard("APP CONTROLLER", "Navigation available", "Only supported in-app navigation commands are active.")
     }
