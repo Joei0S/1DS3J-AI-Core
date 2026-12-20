@@ -296,10 +296,11 @@ class MainActivity : Activity() {
         val bridgeStatus = label("Bridge status: not checked", 12f, MUTED).apply {
             gravity = Gravity.START
         }
-        val checkButton = actionButton("CHECK BRIDGE", CYAN) {
+        lateinit var checkButton: Button
+        checkButton = actionButton("CHECK BRIDGE", CYAN) {
             bridgeStatus.text = "Checking local bridge..."
             bridgeStatus.setTextColor(MUTED)
-            it@actionButton.isEnabled = false
+            checkButton.isEnabled = false
             aiExecutor.execute {
                 try {
                     val health = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).checkHealth()
