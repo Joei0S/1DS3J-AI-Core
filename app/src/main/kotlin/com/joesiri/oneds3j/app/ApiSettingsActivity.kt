@@ -7,19 +7,23 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Spinner
 import android.widget.TextView
 import java.util.concurrent.Executors
 
-/** User-managed API key rotation screen. The secret is encrypted locally and never committed. */
+/** Provider settings. Secrets are encrypted locally with Android Keystore. */
 class ApiSettingsActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
+    private lateinit var providerInput: Spinner
     private lateinit var keyInput: EditText
     private lateinit var modelInput: EditText
     private lateinit var status: TextView
     private val store by lazy { ApiSecretStore(this) }
+    private val providers = listOf("openai", "gemini", "cloud")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,12 +33,19 @@ class ApiSettingsActivity : Activity() {
             setPadding(22, 24, 22, 20)
             background = GradientDrawable().apply { setColor(Color.rgb(7, 12, 20)) }
         }
-        root.addView(text("API SECRET MANAGER", 12f, CYAN, true))
-        root.addView(text("Add or replace your provider key", 23f, WHITE, true))
-        root.addView(text("Your key is encrypted with Android Keystore on this device. It is sent only to your local 1DS3J bridge when you chat.", 13f, MUTED, false))
+        root.addView(text("HYBRID AI MANAGER", 12f, CYAN, true))
+        root.addView(text("OpenAI • Gemini • Cloud Gateway", 22f, WHITE, true))
+        root.addView(text("Choose a provider. Each provider has its own encrypted key and model setting.", 13f, MUTED, false))
+        root.addView(text("AI PROVIDER", 11f, CYAN, true))
+        providerInput = Spinner(this).apply {
+            adapter = ArrayAdapter(this@ApiSettingsActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("OpenAI", "Google Gemini", "Cloud Gateway"))
+            setSelection(providers.indexOf(store.activeProvider).coerceAtLeast(0))
+        }
+        root.addView(providerInput, params(52))
         root.addView(text("API SECRET", 11f, CYAN, true))
         keyInput = EditText(this).apply {
-            hint = if (store.apiKey.isNotEmpty()) "A key is saved. Paste a replacement here." else "Paste your API key"
+            hint = "Paste selected provider key"
             setHintTextColor(MUTED); setTextColor(WHITE); textSize = 14f
             inputType = 0x00000081
             setPadding(14, 12, 14, 12)
@@ -43,51 +54,71 @@ class ApiSettingsActivity : Activity() {
         root.addView(keyInput, params(54))
         root.addView(text("MODEL", 11f, CYAN, true))
         modelInput = EditText(this).apply {
-            setText(store.model); setTextColor(WHITE); textSize = 14f
+            setText(store.modelFor(store.activeProvider)); setTextColor(WHITE); textSize = 14f
             setPadding(14, 12, 14, 12); background = rounded()
-            hint = "e.g. gpt-4.1-mini"
+            hint = "Enter model ID"
         }
         root.addView(modelInput, params(52))
-        root.addView(button("SAVE / REPLACE SECRET") {
+        providerInput.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                val provider = providers[position]
+                store.activeProvider = provider
+                modelInput.setText(store.modelFor(provider))
+                keyInput.text.clear()
+                keyInput.hint = if (store.keyFor(provider).isNotEmpty()) "A key is saved. Paste to replace it." else "Paste selected provider key"
+                status.text = if (store.keyFor(provider).isNotEmpty()) "SECRET SAVED FOR ${provider.uppercase()}" else "NO SECRET SAVED FOR ${provider.uppercase()}"
+                status.setTextColor(MUTED)
+            }
+        }
+        root.addView(button("SAVE / REPLACE PROVIDER SETTINGS") {
+            val provider = selectedProvider()
             val key = keyInput.text.toString().trim()
             val model = modelInput.text.toString().trim()
-            if (key.isNotEmpty()) store.apiKey = key
-            if (model.isNotEmpty()) store.model = model
+            if (key.isNotEmpty()) store.saveKey(provider, key)
+            if (model.isNotEmpty()) store.saveModel(provider, model)
+            store.activeProvider = provider
             keyInput.text.clear()
-            keyInput.hint = if (store.apiKey.isNotEmpty()) "Secret saved. Paste here to replace it." else "Paste your API key"
-            status.text = if (store.apiKey.isNotEmpty()) "SAVED SECURELY ON THIS DEVICE" else "No API secret saved"
+            keyInput.hint = if (store.keyFor(provider).isNotEmpty()) "Secret saved. Paste here to replace it." else "Paste selected provider key"
+            status.text = "SAVED SECURELY • ${provider.uppercase()}"
             status.setTextColor(GREEN)
         })
-        root.addView(button("TEST API CONNECTION") {
-            val candidate = keyInput.text.toString().trim().ifEmpty { store.apiKey }
-            val model = modelInput.text.toString().trim().ifEmpty { store.model }
+        root.addView(button("TEST SELECTED PROVIDER") {
+            val provider = selectedProvider()
+            val candidate = keyInput.text.toString().trim().ifEmpty { store.keyFor(provider) }
+            val model = modelInput.text.toString().trim()
             if (candidate.isBlank()) {
-                status.text = "Add an API secret first."
+                status.text = "Add a key for ${provider.uppercase()} first."
+            } else if (model.isBlank()) {
+                status.text = "Enter a model ID first."
             } else {
-                status.text = "Testing with provider…"
+                status.text = "Testing ${provider.uppercase()}…"
                 executor.execute {
                     try {
-                        OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).validateApiKey(candidate, model)
-                        runOnUiThread { status.text = "CONNECTED • API KEY ACCEPTED"; status.setTextColor(GREEN) }
+                        OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).validateApiKey(candidate, model, provider)
+                        runOnUiThread { status.text = "CONNECTED • ${provider.uppercase()} ACCEPTED"; status.setTextColor(GREEN) }
                     } catch (e: Exception) {
-                        runOnUiThread { status.text = "NOT CONNECTED • ${e.message ?: "Check key, model, account and internet"}"; status.setTextColor(AMBER) }
+                        runOnUiThread { status.text = "NOT CONNECTED • ${e.message ?: "Check key, model, gateway and internet"}"; status.setTextColor(AMBER) }
                     }
                 }
             }
         })
-        root.addView(button("REMOVE SAVED SECRET") {
-            store.clear()
+        root.addView(button("REMOVE SELECTED PROVIDER KEY") {
+            val provider = selectedProvider()
+            store.clearKey(provider)
             keyInput.text.clear()
-            keyInput.hint = "Paste your API key"
-            status.text = "Saved secret removed from this device."
+            keyInput.hint = "Paste selected provider key"
+            status.text = "Removed saved ${provider.uppercase()} key from this device."
             status.setTextColor(AMBER)
         })
-        status = text(if (store.apiKey.isNotEmpty()) "SECRET SAVED • READY TO TEST" else "NO SECRET SAVED", 12f, MUTED, true)
+        status = text("SELECT A PROVIDER TO CONFIGURE", 12f, MUTED, true)
         root.addView(status)
-        root.addView(text("Security: never share your key in chat or screenshots. API usage may cost money; use only with the account owner's approval.", 11f, MUTED, false))
+        root.addView(text("Cloud Gateway uses an OpenAI-compatible HTTPS endpoint configured on the trusted gateway host. Do not use a public unauthenticated bridge. API use may cost money; get the account owner's approval.", 11f, MUTED, false))
         root.addView(button("← BACK") { finish() })
         setContentView(root)
     }
+
+    private fun selectedProvider() = providers[providerInput.selectedItemPosition.coerceIn(0, providers.lastIndex)]
 
     private fun text(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {
         text = value; textSize = size; setTextColor(color)
