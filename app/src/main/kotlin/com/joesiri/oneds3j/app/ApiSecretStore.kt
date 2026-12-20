@@ -14,6 +14,20 @@ import javax.crypto.spec.GCMParameterSpec
 class ApiSecretStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("secure_ai_config", Context.MODE_PRIVATE)
 
+    init {
+        // Migrate the original OpenAI-only encrypted entry without decrypting or exposing it.
+        if (prefs.contains("api_key_cipher") && !prefs.contains(cipherKey(PROVIDER_OPENAI))) {
+            prefs.edit()
+                .putString(cipherKey(PROVIDER_OPENAI), prefs.getString("api_key_cipher", null))
+                .putString(ivKey(PROVIDER_OPENAI), prefs.getString("api_key_iv", null))
+                .putString(modelKey(PROVIDER_OPENAI), prefs.getString("api_model", "gpt-4.1-mini"))
+                .remove("api_key_cipher")
+                .remove("api_key_iv")
+                .remove("api_model")
+                .apply()
+        }
+    }
+
     var activeProvider: String
         get() = prefs.getString(KEY_PROVIDER, PROVIDER_OPENAI) ?: PROVIDER_OPENAI
         set(value) {
