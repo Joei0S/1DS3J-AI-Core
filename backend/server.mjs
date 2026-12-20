@@ -162,14 +162,11 @@ const server = http.createServer(async (request, response) => {
   try {
     const payload = await readJson(request);
     const provider = typeof payload.provider === "string" ? payload.provider.trim().toLowerCase() : "openai";
-    const apiKey = typeof payload.apiKey === "string" && payload.apiKey.trim()
-      ? payload.apiKey.trim() : (provider === "openai" ? ENV_API_KEY : "");
-    const model = typeof payload.model === "string" && payload.model.trim()
-      ? payload.model.trim() : (provider === "openai" ? ENV_MODEL : "");
-    if (!apiKey) return sendJson(response, 503, { error: "Save an API secret for the selected provider in 1DS3J Settings." });
-    if (!model || model.length > 100) return sendJson(response, 400, { error: "Enter a valid model name." });
-
     if (request.url === "/validate-key") {
+      const apiKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+      const model = typeof payload.model === "string" ? payload.model.trim() : "";
+      if (!apiKey) return sendJson(response, 503, { error: "Save an API secret for the selected provider in 1DS3J Settings." });
+      if (!model || model.length > 100) return sendJson(response, 400, { error: "Enter a valid model name." });
       await callProvider(provider, apiKey, model, "Reply with OK.", true);
       return sendJson(response, 200, { valid: true, provider });
     }
@@ -178,9 +175,45 @@ const server = http.createServer(async (request, response) => {
     if (!message) return sendJson(response, 400, { error: "Message cannot be empty." });
     if (message.length > 4000) return sendJson(response, 413, { error: "Message is too long. Keep it under 4,000 characters." });
 
-    const text = await callProvider(provider, apiKey, model, message, false);
+    const mode = ["auto", "manual", "all"].includes(payload.mode) ? payload.mode : "manual";
+    const supplied = Array.isArray(payload.providers) ? payload.providers : [];
+    const configured = supplied.filter(item =>
+      item && ["openai", "gemini", "cloud"].includes(item.provider) &&
+      typeof item.apiKey === "string" && item.apiKey.trim() &&
+      typeof item.model === "string" && item.model.trim() && item.model.length <= 100
+    );
+    if (mode === "all") {
+      if (configured.length === 0) return sendJson(response, 503, { error: "Save at least one provider key before using All mode." });
+      const outcomes = await Promise.allSettled(configured.map(item =>
+        callProvider(item.provider, item.apiKey.trim(), item.model.trim(), message, false)
+      ));
+      const results = outcomes.map((outcome, index) => ({
+        provider: configured[index].provider,
+        ok: outcome.status === "fulfilled" && Boolean(outcome.value),
+        text: outcome.status === "fulfilled" ? outcome.value : "",
+        error: outcome.status === "rejected" ? (outcome.reason?.message || "Provider request failed.") : ""
+      }));
+      const successful = results.filter(item => item.ok);
+      if (!successful.length) return sendJson(response, 502, { error: results.map(item => item.provider + ": " + item.error).join("\\n") });
+      const combined = successful.map(item => "[" + item.provider.toUpperCase() + "]\\n" + item.text).join("\\n\\n----------------\\n\\n");
+      return sendJson(response, 200, { text: combined, mode, results });
+    }
+
+    let selected = configured.find(item => item.provider === provider);
+    if (mode === "auto") {
+      const codingTask = /\\b(code|coding|program|debug|kotlin|java|javascript|python|compile|error|build)\\b/i.test(message);
+      const preference = codingTask ? ["openai", "cloud", "gemini"] : ["gemini", "openai", "cloud"];
+      selected = preference.map(name => configured.find(item => item.provider === name)).find(Boolean);
+    }
+    if (!selected) {
+      const apiKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+      const model = typeof payload.model === "string" ? payload.model.trim() : "";
+      if (!apiKey || !model) return sendJson(response, 503, { error: "No configured key found for this mode. Add provider keys in Settings." });
+      selected = { provider, apiKey, model };
+    }
+    const text = await callProvider(selected.provider, selected.apiKey, selected.model, message, false);
     if (!text) return sendJson(response, 502, { error: "The AI provider returned no text response." });
-    return sendJson(response, 200, { text, provider });
+    return sendJson(response, 200, { text, provider: selected.provider, mode });
   } catch (error) {
     return sendJson(response, error.statusCode || 502, {
       error: error.message || "Unexpected local bridge error."
