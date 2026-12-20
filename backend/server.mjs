@@ -194,14 +194,14 @@ const server = http.createServer(async (request, response) => {
         error: outcome.status === "rejected" ? (outcome.reason?.message || "Provider request failed.") : ""
       }));
       const successful = results.filter(item => item.ok);
-      if (!successful.length) return sendJson(response, 502, { error: results.map(item => item.provider + ": " + item.error).join("\\n") });
-      const combined = successful.map(item => "[" + item.provider.toUpperCase() + "]\\n" + item.text).join("\\n\\n----------------\\n\\n");
+      if (!successful.length) return sendJson(response, 502, { error: results.map(item => item.provider + ": " + item.error).join("\n") });
+      const combined = successful.map(item => "[" + item.provider.toUpperCase() + "]\\n" + item.text).join("\n\n----------------\n\n");
       return sendJson(response, 200, { text: combined, mode, results });
     }
 
     let selected = configured.find(item => item.provider === provider);
     if (mode === "auto") {
-      const codingTask = /\\b(code|coding|program|debug|kotlin|java|javascript|python|compile|error|build)\\b/i.test(message);
+      const codingTask = /\b(code|coding|program|debug|kotlin|java|javascript|python|compile|error|build)\b/i.test(message);
       const preference = codingTask ? ["openai", "cloud", "gemini"] : ["gemini", "openai", "cloud"];
       selected = preference.map(name => configured.find(item => item.provider === name)).find(Boolean);
     }
