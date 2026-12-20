@@ -16,9 +16,12 @@ import android.widget.TextView
 import com.joesiri.oneds3j.core.controller.AppDestination
 import com.joesiri.oneds3j.core.controller.ControllerCommandInterpreter
 import com.joesiri.oneds3j.core.runtime.CoreRuntime
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val runtime = CoreRuntime()
+    private val aiExecutor = Executors.newSingleThreadExecutor()
+    private val chatTranscript = StringBuilder()
     private lateinit var pageHost: LinearLayout
     private lateinit var pageTitle: TextView
     private var activePage = Page.HOME
@@ -158,28 +161,85 @@ class MainActivity : Activity() {
 
     private fun chatPage() {
         addText("AI Conversation", 22f, TEXT, true, dp(8))
-        addText("The chat interface is ready. A real language model connection is still required for generated answers.", 13f, MUTED, false, dp(14))
+        addText("Online AI • OpenAI Responses API • Local bridge", 12f, MUTED, false, dp(10))
+
+        val status = label("Bridge: waiting for connection", 11f, MUTED)
+        status.gravity = Gravity.START
         val box = card()
-        box.addView(label("SYSTEM STATUS", 11f, CYAN, true))
-        box.addView(label("Brain model: Not connected", 14f, TEXT))
-        box.addView(label("Hybrid routing: Foundation available", 12f, MUTED))
+        box.addView(label("AI SYSTEM", 11f, CYAN, true))
+        box.addView(label("Provider: OpenAI", 14f, TEXT))
+        box.addView(label("API key: stored outside the Android app", 11f, MUTED))
+        box.addView(status)
         pageHost.addView(box)
+
+        val conversation = label(
+            chatTranscript.toString().ifBlank { "1DS3J: Your AI conversation will appear here." },
+            13f,
+            TEXT
+        ).apply {
+            gravity = Gravity.START
+            minHeight = dp(150)
+            background = rounded(PANEL_ALT, dp(14))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        pageHost.addView(conversation, matchWidth().apply { bottomMargin = dp(10) })
+
         val input = EditText(this).apply {
-            hint = "Type a message..."
+            hint = "Ask 1DS3J something..."
             setHintTextColor(MUTED)
             setTextColor(TEXT)
             textSize = 15f
+            minLines = 1
+            maxLines = 4
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = rounded(PANEL_ALT, dp(14))
         }
-        pageHost.addView(input, matchWidth().apply { topMargin = dp(12) })
-        val send = actionButton("SEND", CYAN) {
-            if (input.text.toString().isNotBlank()) {
-                addText("Message saved in this screen preview. Model connection is the next step.", 12f, MUTED, false, dp(10))
+        pageHost.addView(input, matchWidth().apply { topMargin = dp(4) })
+
+        lateinit var sendButton: Button
+        sendButton = actionButton("SEND", CYAN) {
+            val message = input.text.toString().trim()
+            if (message.isNotEmpty()) {
+                chatTranscript.append("\n\nYOU: ").append(message)
+                conversation.text = chatTranscript.toString()
                 input.text.clear()
+                status.text = "Connecting to local OpenAI bridge..."
+                status.setTextColor(MUTED)
+                sendButton.isEnabled = false
+                sendButton.text = "WAIT..."
+
+                aiExecutor.execute {
+                    try {
+                        val reply = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL)
+                            .sendMessage(message)
+                        runOnUiThread {
+                            chatTranscript.append("\n\n1DS3J: ").append(reply)
+                            conversation.text = chatTranscript.toString()
+                            status.text = "Online AI response received"
+                            status.setTextColor(CYAN)
+                            sendButton.isEnabled = true
+                            sendButton.text = "SEND"
+                        }
+                    } catch (error: Exception) {
+                        runOnUiThread {
+                            val reason = error.message ?: "Unknown connection error."
+                            status.text = "AI connection error: $reason"
+                            status.setTextColor(MUTED)
+                            sendButton.isEnabled = true
+                            sendButton.text = "SEND"
+                        }
+                    }
+                }
             }
         }
-        pageHost.addView(send)
+        pageHost.addView(sendButton)
+        addText(
+            "Privacy: this message is sent to your configured local bridge and then to the selected AI model. Do not send passwords or private secrets.",
+            10f,
+            MUTED,
+            false,
+            dp(10)
+        )
     }
 
     private fun controlPage() {
@@ -320,6 +380,7 @@ class MainActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        aiExecutor.shutdownNow()
         runtime.shutdown()
         super.onDestroy()
     }
