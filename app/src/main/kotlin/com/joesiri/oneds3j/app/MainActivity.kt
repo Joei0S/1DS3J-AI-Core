@@ -13,6 +13,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.joesiri.oneds3j.core.controller.AppDestination
+import com.joesiri.oneds3j.core.controller.ControllerCommandInterpreter
 import com.joesiri.oneds3j.core.runtime.CoreRuntime
 
 class MainActivity : Activity() {
@@ -182,14 +184,49 @@ class MainActivity : Activity() {
 
     private fun controlPage() {
         addText("Controller Center", 22f, TEXT, true, dp(8))
-        addText("This is the control surface for app-level actions. The intelligent command engine is not connected yet.", 13f, MUTED, false, dp(14))
-        val box = card()
-        box.addView(label("AVAILABLE APP NAVIGATION", 11f, CYAN, true))
-        Page.values().filter { it != Page.CONTROL }.forEach { target ->
-            box.addView(actionButton("OPEN ${target.label.uppercase()}", PANEL_ALT) { showPage(target) })
+        addText("Give a simple command. Version 1 supports navigation inside 1DS3J only.", 13f, MUTED, false, dp(14))
+
+        val commandCard = card()
+        commandCard.addView(label("COMMAND INPUT", 11f, CYAN, true))
+        val commandInput = EditText(this).apply {
+            hint = "Example: open chat"
+            setHintTextColor(MUTED)
+            setTextColor(TEXT)
+            textSize = 15f
+            singleLine = true
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(PANEL_ALT, dp(14))
         }
+        commandCard.addView(commandInput, matchWidth().apply { topMargin = dp(8) })
+
+        val feedback = label("Waiting for a command.", 12f, MUTED)
+        feedback.gravity = Gravity.START
+        feedback.setPadding(0, dp(10), 0, dp(6))
+        commandCard.addView(actionButton("RUN COMMAND", CYAN) {
+            val result = ControllerCommandInterpreter().interpret(commandInput.text.toString())
+            feedback.text = result.message
+            feedback.setTextColor(if (result.understood) CYAN else MUTED)
+            if (result.understood && result.destination != null) {
+                val target = when (result.destination) {
+                    AppDestination.HOME -> Page.HOME
+                    AppDestination.CHAT -> Page.CHAT
+                    AppDestination.CONTROL -> Page.CONTROL
+                    AppDestination.LAB -> Page.LAB
+                    AppDestination.SETTINGS -> Page.SETTINGS
+                }
+                showPage(target)
+            }
+        })
+        commandCard.addView(feedback)
+        pageHost.addView(commandCard)
+
+        val box = card()
+        box.addView(label("SUPPORTED COMMANDS", 11f, CYAN, true))
+        box.addView(label("open home  •  open chat  •  open control", 12f, TEXT))
+        box.addView(label("open ai lab  •  open settings", 12f, TEXT))
         pageHost.addView(box)
-        addText("Safety rule: actions outside this app need Android-supported permissions and clear user approval.", 11f, MUTED, false, dp(12))
+
+        addText("Safety boundary: this version cannot change phone settings, launch other apps, or enable the microphone. Those features need separate Android permissions and clear user approval.", 11f, MUTED, false, dp(12))
     }
 
     private fun labPage() {
