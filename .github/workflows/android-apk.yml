@@ -4,11 +4,13 @@ on:
   push:
     branches:
       - feature/android-apk-app
+      - feature/hybrid-ai-pipeline
   pull_request:
     branches:
       - main
       - feature/kotlin-core-foundation
       - feature/android-apk-app
+      - feature/hybrid-ai-pipeline
   workflow_dispatch:
 
 permissions:
