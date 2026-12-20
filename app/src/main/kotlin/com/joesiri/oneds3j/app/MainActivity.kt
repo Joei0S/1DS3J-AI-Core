@@ -190,7 +190,7 @@ class MainActivity : Activity() {
         val providerCard = card()
         providerCard.addView(label("PROVIDER", 10f, CYAN, true).apply { gravity = Gravity.START })
         providerCard.addView(label("OpenAI via your local bridge", 15f, TEXT, true).apply { gravity = Gravity.START })
-        providerCard.addView(label("Your API key stays on the bridge server, not inside this APK.", 11f, MUTED).apply { gravity = Gravity.START })
+        providerCard.addView(label("Your API key is encrypted on this device and sent to your local bridge for each request.", 11f, MUTED).apply { gravity = Gravity.START })
         pageHost.addView(providerCard)
 
         val conversation = TextView(this).apply {
