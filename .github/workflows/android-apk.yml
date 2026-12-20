@@ -6,12 +6,14 @@ on:
       - feature/android-apk-app
       - feature/hybrid-ai-pipeline
       - feature/grand-api-secret-manager
+      - feature/hybrid-openai-gemini-cloud
   pull_request:
     branches:
       - main
       - feature/kotlin-core-foundation
       - feature/android-apk-app
       - feature/hybrid-ai-pipeline
+      - feature/grand-api-secret-manager
   workflow_dispatch:
 
 permissions:
