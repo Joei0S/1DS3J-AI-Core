@@ -198,7 +198,7 @@ class MainActivity : Activity() {
             setSelection(0)
         }
         providerCard.addView(modeInput, matchWidth())
-        providerCard.addView(label("Manual uses the provider selected in API Settings. Automatic chooses from saved providers. All sends to every saved provider and combines successful answers. Cloud runs only when its gateway is configured.", 11f, MUTED).apply { gravity = Gravity.START })
+        providerCard.addView(label("Manual uses the provider selected in API Settings. Automatic chooses from saved providers. All sends to every saved provider and combines successful answers. Cloud runs only when its gateway is configured. All mode can make multiple paid API calls; get the account owner's approval first.", 11f, MUTED).apply { gravity = Gravity.START })
         pageHost.addView(providerCard)
 
         val conversation = TextView(this).apply {
