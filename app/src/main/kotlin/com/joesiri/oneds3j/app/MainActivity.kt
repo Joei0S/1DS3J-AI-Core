@@ -12,6 +12,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ArrayAdapter
+import android.widget.Spinner
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -188,9 +190,15 @@ class MainActivity : Activity() {
         addText("Talk to your 1DS3J assistant", 13f, MUTED, false, dp(12))
 
         val providerCard = card()
-        providerCard.addView(label("PROVIDER", 10f, CYAN, true).apply { gravity = Gravity.START })
-        providerCard.addView(label("OpenAI • Gemini • Cloud Gateway", 15f, TEXT, true).apply { gravity = Gravity.START })
-        providerCard.addView(label("Your API key is encrypted on this device and sent to your local bridge for each request.", 11f, MUTED).apply { gravity = Gravity.START })
+        providerCard.addView(label("HYBRID AI MODE", 10f, CYAN, true).apply { gravity = Gravity.START })
+        providerCard.addView(label("Choose how 1DS3J routes your request", 14f, TEXT, true).apply { gravity = Gravity.START })
+        val modeInput = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Automatic — choose a provider", "Manual — use selected provider", "All — compare providers"))
+            setSelection(0)
+        }
+        providerCard.addView(modeInput, matchWidth())
+        providerCard.addView(label("Manual uses the provider selected in API Settings. Automatic chooses from saved providers. All sends to every saved provider and combines successful answers. Cloud runs only when its gateway is configured.", 11f, MUTED).apply { gravity = Gravity.START })
         pageHost.addView(providerCard)
 
         val conversation = TextView(this).apply {
@@ -226,10 +234,20 @@ class MainActivity : Activity() {
                 input.text.clear()
                 val secretStore = ApiSecretStore(this)
                 val provider = secretStore.activeProvider
-                val apiKey = secretStore.keyFor(provider)
-                val model = secretStore.modelFor(provider)
-                if (apiKey.isBlank()) {
-                    chatTranscript.append("\n\nSYSTEM\nAdd your API secret in Settings → API Secret Manager.")
+                val mode = when (modeInput.selectedItemPosition) {
+                    1 -> "manual"
+                    2 -> "all"
+                    else -> "auto"
+                }
+                val allProviders = listOf("openai", "gemini", "cloud").mapNotNull { name ->
+                    val key = secretStore.keyFor(name)
+                    if (key.isBlank()) null else AiProviderCredential(name, key, secretStore.modelFor(name))
+                }
+                val selectedProviders = if (mode == "manual") {
+                    allProviders.filter { it.provider == provider }
+                } else allProviders
+                if (selectedProviders.isEmpty()) {
+                    chatTranscript.append("\n\nSYSTEM\nConfigure at least one provider in Settings → API Secret Manager.")
                     conversation.text = chatTranscript.toString()
                     return@actionButton
                 }
@@ -237,7 +255,8 @@ class MainActivity : Activity() {
                 AssistantStateBus.set(AssistantState.THINKING)
                 aiExecutor.execute {
                     try {
-                        val reply = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).sendMessage(message, apiKey, model, provider)
+                        val reply = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL)
+                            .sendHybridMessage(message, mode, provider, selectedProviders)
                         runOnUiThread {
                             chatTranscript.append("\n\n1DS3J\n").append(reply)
                             conversation.text = chatTranscript.toString()
