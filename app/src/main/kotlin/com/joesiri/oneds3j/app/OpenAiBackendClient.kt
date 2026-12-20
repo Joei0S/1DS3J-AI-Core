@@ -29,7 +29,7 @@ class OpenAiBackendClient(private val endpoint: String) {
             val json = JSONObject(body)
             return BridgeHealth(
                 online = json.optString("status") == "ok",
-                configured = json.optBoolean("configured", false)
+                configured = json.optBoolean("configured", false) || json.optBoolean("acceptsAppSecret", false)
             )
         } finally {
             connection.disconnect()
