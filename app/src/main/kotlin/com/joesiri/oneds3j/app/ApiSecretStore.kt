@@ -10,33 +10,70 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** AES-GCM encrypted API secret storage backed by Android Keystore. */
+/** Per-provider AES-GCM secrets encrypted with a key held by Android Keystore. */
 class ApiSecretStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("secure_ai_config", Context.MODE_PRIVATE)
 
-    var apiKey: String
-        get() = decrypt(prefs.getString(KEY_CIPHER, null), prefs.getString(KEY_IV, null))
+    var activeProvider: String
+        get() = prefs.getString(KEY_PROVIDER, PROVIDER_OPENAI) ?: PROVIDER_OPENAI
         set(value) {
-            val clean = value.trim()
-            if (clean.isEmpty()) {
-                prefs.edit().remove(KEY_CIPHER).remove(KEY_IV).apply()
-            } else {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-                val encrypted = cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
-                prefs.edit()
-                    .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-                    .putString(KEY_CIPHER, Base64.encodeToString(encrypted, Base64.NO_WRAP))
-                    .apply()
-            }
+            val clean = value.lowercase().trim()
+            require(clean in PROVIDERS) { "Unsupported AI provider." }
+            prefs.edit().putString(KEY_PROVIDER, clean).apply()
         }
 
-    var model: String
-        get() = prefs.getString(KEY_MODEL, "gpt-4.1-mini") ?: "gpt-4.1-mini"
-        set(value) { prefs.edit().putString(KEY_MODEL, value.trim()).apply() }
+    fun keyFor(provider: String): String {
+        val safe = normalize(provider)
+        return decrypt(prefs.getString(cipherKey(safe), null), prefs.getString(ivKey(safe), null))
+    }
 
-    fun clear() {
-        prefs.edit().remove(KEY_CIPHER).remove(KEY_IV).apply()
+    fun saveKey(provider: String, value: String) {
+        val safe = normalize(provider)
+        val clean = value.trim()
+        if (clean.isEmpty()) {
+            clearKey(safe)
+            return
+        }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val encrypted = cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
+        prefs.edit()
+            .putString(ivKey(safe), Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString(cipherKey(safe), Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .apply()
+    }
+
+    fun modelFor(provider: String): String {
+        val safe = normalize(provider)
+        val fallback = if (safe == PROVIDER_GEMINI) "gemini-2.0-flash" else "gpt-4.1-mini"
+        return prefs.getString(modelKey(safe), fallback) ?: fallback
+    }
+
+    fun saveModel(provider: String, model: String) {
+        require(model.isNotBlank() && model.length <= 100) { "Enter a valid model name." }
+        prefs.edit().putString(modelKey(normalize(provider)), model.trim()).apply()
+    }
+
+    // Compatibility with the original OpenAI-only app version.
+    var apiKey: String
+        get() = keyFor(PROVIDER_OPENAI)
+        set(value) = saveKey(PROVIDER_OPENAI, value)
+
+    var model: String
+        get() = modelFor(PROVIDER_OPENAI)
+        set(value) = saveModel(PROVIDER_OPENAI, value)
+
+    fun clearKey(provider: String) {
+        val safe = normalize(provider)
+        prefs.edit().remove(cipherKey(safe)).remove(ivKey(safe)).apply()
+    }
+
+    fun clear() = clearKey(PROVIDER_OPENAI)
+
+    private fun normalize(provider: String): String {
+        val safe = provider.lowercase().trim()
+        require(safe in PROVIDERS) { "Unsupported AI provider." }
+        return safe
     }
 
     private fun decrypt(cipherText: String?, ivText: String?): String {
@@ -46,7 +83,6 @@ class ApiSecretStore(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(ivText, Base64.NO_WRAP)))
             String(cipher.doFinal(Base64.decode(cipherText, Base64.NO_WRAP)), Charsets.UTF_8)
         } catch (_: Exception) {
-            clear()
             ""
         }
     }
@@ -64,10 +100,16 @@ class ApiSecretStore(context: Context) {
         return generator.generateKey()
     }
 
+    private fun cipherKey(provider: String) = "secret_${provider}_cipher"
+    private fun ivKey(provider: String) = "secret_${provider}_iv"
+    private fun modelKey(provider: String) = "model_${provider}"
+
     companion object {
+        const val PROVIDER_OPENAI = "openai"
+        const val PROVIDER_GEMINI = "gemini"
+        const val PROVIDER_CLOUD = "cloud"
+        val PROVIDERS = setOf(PROVIDER_OPENAI, PROVIDER_GEMINI, PROVIDER_CLOUD)
         private const val ALIAS = "1ds3j_api_secret_key"
-        private const val KEY_CIPHER = "api_key_cipher"
-        private const val KEY_IV = "api_key_iv"
-        private const val KEY_MODEL = "api_model"
+        private const val KEY_PROVIDER = "active_ai_provider"
     }
 }
