@@ -5,6 +5,7 @@ on:
     branches:
       - feature/android-apk-app
       - feature/hybrid-ai-pipeline
+      - feature/grand-api-secret-manager
   pull_request:
     branches:
       - main
