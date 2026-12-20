@@ -2,8 +2,11 @@ package com.joesiri.oneds3j.app
 
 import android.app.Activity
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -14,93 +17,282 @@ import com.joesiri.oneds3j.core.runtime.CoreRuntime
 
 class MainActivity : Activity() {
     private val runtime = CoreRuntime()
-    private lateinit var conversation: TextView
-    private lateinit var input: EditText
+    private lateinit var pageHost: LinearLayout
+    private lateinit var pageTitle: TextView
+    private var activePage = Page.HOME
+
+    private enum class Page(val label: String) {
+        HOME("Home"), CHAT("Chat"), CONTROL("Control"), LAB("AI Lab"), SETTINGS("Settings")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(9, 12, 20)
-        window.navigationBarColor = Color.rgb(9, 12, 20)
-        buildScreen()
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+        window.decorView.systemUiVisibility = 0
+        buildShell()
+        showPage(Page.HOME)
     }
 
-    private fun buildScreen() {
+    private fun buildShell() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20, 24, 20, 16)
-            setBackgroundColor(Color.rgb(9, 12, 20))
+            setBackgroundColor(BG)
+            setPadding(dp(18), dp(18), dp(18), dp(10))
         }
 
-        val title = TextView(this).apply {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val brand = TextView(this).apply {
             text = "1DS3J"
-            textSize = 30f
-            setTextColor(Color.rgb(100, 220, 255))
-            gravity = Gravity.CENTER
+            textSize = 25f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(CYAN)
         }
-        root.addView(title, matchWrap())
+        header.addView(brand, LinearLayout.LayoutParams(0, dp(38), 1f))
+        val status = TextView(this).apply {
+            text = "CORE READY  •  UI MODE"
+            textSize = 10f
+            setTextColor(MUTED)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(status)
+        root.addView(header)
 
-        val subtitle = TextView(this).apply {
-            text = "PERSONAL AI SYSTEM  •  CORE ONLINE"
-            textSize = 11f
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(150, 165, 185))
-            setPadding(0, 6, 0, 22)
+        pageTitle = TextView(this).apply {
+            textSize = 13f
+            setTextColor(MUTED)
+            setPadding(0, dp(5), 0, dp(12))
         }
-        root.addView(subtitle, matchWrap())
+        root.addView(pageTitle)
 
-        conversation = TextView(this).apply {
-            text = "Welcome to 1DS3J.\n\nThe Android shell is running and connected to the Kotlin core.\n\nAI model: not connected yet. This build is the installable foundation."
-            textSize = 16f
-            setTextColor(Color.rgb(225, 232, 242))
-            setPadding(16, 18, 16, 18)
-            setBackgroundColor(Color.rgb(20, 27, 40))
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
         }
-        val scroll = ScrollView(this).apply { addView(conversation) }
+        pageHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        scroll.addView(pageHost)
         root.addView(scroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ))
 
-        input = EditText(this).apply {
-            hint = "Type a message..."
-            setHintTextColor(Color.rgb(125, 140, 160))
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            setSingleLine(false)
-            setPadding(14, 12, 14, 12)
-            setBackgroundColor(Color.rgb(24, 33, 48))
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
         }
-        root.addView(input, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 14 })
-
-        val send = Button(this).apply {
-            text = "SEND"
-            setOnClickListener { sendMessage() }
+        Page.values().forEach { page ->
+            val item = TextView(this).apply {
+                text = page.label
+                textSize = 10f
+                gravity = Gravity.CENTER
+                setTextColor(if (page == activePage) CYAN else MUTED)
+                setPadding(dp(3), dp(12), dp(3), dp(12))
+                setOnClickListener { showPage(page) }
+            }
+            nav.addView(item, LinearLayout.LayoutParams(0, dp(44), 1f))
         }
-        root.addView(send, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 8 })
-
+        root.addView(nav)
         setContentView(root)
+        bottomNav = nav
     }
 
-    private fun sendMessage() {
-        val message = input.text.toString().trim()
-        if (message.isEmpty()) return
-        conversation.append("\n\nYOU: $message")
-        conversation.append("\n\n1DS3J: Your message reached the app shell. Connect a language model in the next development phase to generate intelligent answers.")
-        input.text.clear()
+    private lateinit var bottomNav: LinearLayout
+
+    private fun showPage(page: Page) {
+        activePage = page
+        pageTitle.text = "PERSONAL AI SYSTEM  /  ${page.label.uppercase()}"
+        pageHost.removeAllViews()
+        when (page) {
+            Page.HOME -> homePage()
+            Page.CHAT -> chatPage()
+            Page.CONTROL -> controlPage()
+            Page.LAB -> labPage()
+            Page.SETTINGS -> settingsPage()
+        }
+        for (i in 0 until bottomNav.childCount) {
+            val item = bottomNav.getChildAt(i) as TextView
+            item.setTextColor(if (Page.values()[i] == page) CYAN else MUTED)
+        }
     }
 
-    private fun matchWrap() = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT
+    private fun homePage() {
+        addText("Good day.", 25f, TEXT, true, dp(4))
+        addText("Your personal system, one place.", 13f, MUTED, false, dp(18))
+
+        val orbCard = card()
+        val orb = TextView(this).apply {
+            text = "◉"
+            textSize = 62f
+            gravity = Gravity.CENTER
+            setTextColor(CYAN)
+            background = rounded(Color.rgb(18, 43, 60), dp(100), Color.rgb(34, 105, 130))
+            setPadding(dp(22), dp(12), dp(22), dp(12))
+        }
+        orbCard.addView(orb, LinearLayout.LayoutParams(dp(126), dp(126)).apply {
+            gravity = Gravity.CENTER
+        })
+        orbCard.addView(label("1DS3J", 20f, TEXT, true))
+        orbCard.addView(label("Interface ready • AI model not connected", 11f, MUTED))
+        pageHost.addView(orbCard)
+
+        addSection("SMART HUB")
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        addTile(row, "AI CHAT", "Talk with your AI", Page.CHAT)
+        addTile(row, "CONTROL", "App commands", Page.CONTROL)
+        pageHost.addView(row)
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        addTile(row2, "AI LAB", "Models and modes", Page.LAB)
+        addTile(row2, "SETTINGS", "Privacy and display", Page.SETTINGS)
+        pageHost.addView(row2)
+        addText("Controller actions will be connected after the command engine is implemented.", 11f, MUTED, false, dp(14))
+    }
+
+    private fun chatPage() {
+        addText("AI Conversation", 22f, TEXT, true, dp(8))
+        addText("The chat interface is ready. A real language model connection is still required for generated answers.", 13f, MUTED, false, dp(14))
+        val box = card()
+        box.addView(label("SYSTEM STATUS", 11f, CYAN, true))
+        box.addView(label("Brain model: Not connected", 14f, TEXT))
+        box.addView(label("Hybrid routing: Foundation available", 12f, MUTED))
+        pageHost.addView(box)
+        val input = EditText(this).apply {
+            hint = "Type a message..."
+            setHintTextColor(MUTED)
+            setTextColor(TEXT)
+            textSize = 15f
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(PANEL_ALT, dp(14))
+        }
+        pageHost.addView(input, matchWidth().apply { topMargin = dp(12) })
+        val send = actionButton("SEND", CYAN) {
+            if (input.text.toString().isNotBlank()) {
+                addText("Message saved in this screen preview. Model connection is the next step.", 12f, MUTED, false, dp(10))
+                input.text.clear()
+            }
+        }
+        pageHost.addView(send)
+    }
+
+    private fun controlPage() {
+        addText("Controller Center", 22f, TEXT, true, dp(8))
+        addText("This is the control surface for app-level actions. The intelligent command engine is not connected yet.", 13f, MUTED, false, dp(14))
+        val box = card()
+        box.addView(label("AVAILABLE APP NAVIGATION", 11f, CYAN, true))
+        Page.values().filter { it != Page.CONTROL }.forEach { target ->
+            box.addView(actionButton("OPEN ${target.label.uppercase()}", PANEL_ALT) { showPage(target) })
+        }
+        pageHost.addView(box)
+        addText("Safety rule: actions outside this app need Android-supported permissions and clear user approval.", 11f, MUTED, false, dp(12))
+    }
+
+    private fun labPage() {
+        addText("AI Laboratory", 22f, TEXT, true, dp(8))
+        statusCard("BRAIN / LANGUAGE MODEL", "Not connected", "Responsible for understanding and generating answers.")
+        statusCard("CONTROLLER / APP AGENT", "Design stage", "Will interpret app commands and request approval where needed.")
+        statusCard("HYBRID ROUTER", "Foundation added", "Online-first and offline-fallback routing contracts exist in the core.")
+    }
+
+    private fun settingsPage() {
+        addText("System Settings", 22f, TEXT, true, dp(8))
+        statusCard("APPEARANCE", "Dark glass direction", "Graphite surfaces with restrained cyan accents.")
+        statusCard("PRIVACY", "User controlled", "Microphone and sensitive actions will never be silently enabled.")
+        statusCard("APP CONTROL", "Permission based", "Only supported actions with appropriate user approval.")
+    }
+
+    private fun statusCard(title: String, value: String, detail: String) {
+        val box = card()
+        box.addView(label(title, 10f, CYAN, true))
+        box.addView(label(value, 17f, TEXT, true))
+        box.addView(label(detail, 12f, MUTED))
+        pageHost.addView(box)
+    }
+
+    private fun addTile(parent: LinearLayout, title: String, detail: String, target: Page) {
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(PANEL, dp(16), STROKE)
+            setPadding(dp(12), dp(15), dp(10), dp(15))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showPage(target) }
+        }
+        tile.addView(label(title, 12f, CYAN, true))
+        tile.addView(label(detail, 11f, MUTED))
+        parent.addView(tile, LinearLayout.LayoutParams(0, dp(94), 1f).apply {
+            if (parent.childCount > 0) leftMargin = dp(8)
+            bottomMargin = dp(8)
+        })
+    }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        background = rounded(PANEL, dp(20), STROKE)
+        setPadding(dp(16), dp(18), dp(16), dp(18))
+        val params = matchWidth()
+        params.bottomMargin = dp(10)
+        layoutParams = params
+    }
+
+    private fun addSection(value: String) = addText(value, 10f, CYAN, true, dp(10))
+
+    private fun addText(value: String, size: Float, color: Int, bold: Boolean, bottom: Int) {
+        val view = label(value, size, color, bold)
+        view.setPadding(0, dp(3), 0, bottom)
+        pageHost.addView(view)
+    }
+
+    private fun label(value: String, size: Float, color: Int, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(4), 0, dp(4))
+            gravity = Gravity.CENTER
+        }
+
+    private fun actionButton(textValue: String, color: Int, action: () -> Unit): Button =
+        Button(this).apply {
+            text = textValue
+            textSize = 11f
+            setTextColor(if (color == CYAN) BG else TEXT)
+            setBackgroundColor(color)
+            setOnClickListener { action() }
+        }
+
+    private fun rounded(color: Int, radius: Int, stroke: Int = Color.TRANSPARENT) =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radius.toFloat()
+            if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
+        }
+
+    private fun matchWidth() = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
     )
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
         runtime.shutdown()
         super.onDestroy()
+    }
+
+    companion object {
+        private val BG = Color.rgb(9, 13, 21)
+        private val PANEL = Color.rgb(18, 27, 40)
+        private val PANEL_ALT = Color.rgb(27, 39, 55)
+        private val STROKE = Color.rgb(42, 68, 88)
+        private val CYAN = Color.rgb(91, 218, 245)
+        private val TEXT = Color.rgb(230, 239, 247)
+        private val MUTED = Color.rgb(143, 160, 179)
     }
 }
