@@ -410,8 +410,8 @@ class MainActivity : Activity() {
     private fun actionButton(
         textValue: String,
         color: Int,
-        action: () -> Unit,
-        params: LinearLayout.LayoutParams? = null
+        params: LinearLayout.LayoutParams? = null,
+        action: () -> Unit
     ): Button = Button(this).apply {
         text = textValue
         textSize = 11f
