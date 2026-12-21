@@ -57,6 +57,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("launcher_ui", MODE_PRIVATE)
+        if (!prefs.getBoolean("theme_initialized_v2", false)) {
+            prefs.edit().putBoolean("light_theme", true).putBoolean("theme_initialized_v2", true).apply()
+        }
         lightTheme = prefs.getBoolean("light_theme", true)
         window.statusBarColor = bg()
         window.navigationBarColor = bg()
