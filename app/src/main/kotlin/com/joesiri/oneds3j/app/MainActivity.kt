@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.text.InputType
@@ -41,6 +43,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var islandTitle: TextView
     private lateinit var islandDetail: TextView
     private lateinit var islandGlyph: TextView
+    private lateinit var networkBadge: TextView
     private lateinit var tts: TextToSpeech
     private var ttsReady = false
     private var speakReplies = true
@@ -48,13 +51,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var currentPage = Page.HOME
     private var appSearch = ""
     private var routingMode = "auto"
-    private var lightTheme = false
+    private var lightTheme = true
     private var requestInFlight = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("launcher_ui", MODE_PRIVATE)
-        lightTheme = prefs.getBoolean("light_theme", false)
+        lightTheme = prefs.getBoolean("light_theme", true)
         window.statusBarColor = bg()
         window.navigationBarColor = bg()
         window.decorView.systemUiVisibility = 0
@@ -72,10 +75,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(label("1DS3J", 25f, accent(), true).apply { letterSpacing = .12f },
             LinearLayout.LayoutParams(0, dp(47), 1f))
-        header.addView(label("●  PERSONAL AI", 10f, mint(), true).apply {
+        networkBadge = label(networkSummary(), 9f, mint(), true).apply {
             background = shape(panelRaised(), stroke(), 30)
-            setPadding(dp(13), dp(8), dp(13), dp(8))
-        })
+            setPadding(dp(11), dp(8), dp(11), dp(8))
+            maxLines = 1
+        }
+        header.addView(networkBadge)
         root.addView(header)
 
         island = LinearLayout(this).apply {
@@ -183,12 +188,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             })
         }
         pageContent.addView(shortcuts)
+        addSection("CONNECTION")
+        statusCard("MOBILE INTERNET", networkSummary(),
+            "1DS3J uses your phone's current Wi-Fi or mobile-data connection. No separate mobile-data login is required.")
         val store = ApiSecretStore(this)
         val active = store.activeProvider.uppercase()
         val configured = listOf("openai", "gemini").count { store.keyFor(it).isNotBlank() }
         addSection("AI STATUS")
-        statusCard("PROVIDER ROUTER", if (configured == 0) "Waiting for a provider" else "$configured provider(s) ready",
-            "Active route: $active  ·  Open Settings to manage secure provider keys.")
+        statusCard("PROVIDER ROUTER", if (configured == 0) "Waiting for a provider" else "$configured provider(s) saved",
+            "Active route: $active  ·  Saved keys are not proof of a working connection. Use Test in Settings.")
         addSection("DESIGNED AROUND YOU")
         statusCard("PRIVATE BY DESIGN", "You stay in control",
             "Voice starts only when you tap the mic. Screen sharing and sensitive actions must be explicitly approved.")
@@ -267,12 +275,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         routing.addView(label("AI ROUTING", 10f, accent(), true), LinearLayout.LayoutParams(0, dp(38), 1f))
         val route = android.widget.Spinner(this).apply {
             adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("Automatic", "OpenAI", "Gemini", "Compare all · paid"))
-            setSelection(when (routingMode) { "manual_openai" -> 1; "manual_gemini" -> 2; "all" -> 3; else -> 0 })
+                listOf("Automatic", "OpenAI", "Gemini"))
+            setSelection(when (routingMode) { "manual_openai" -> 1; "manual_gemini" -> 2; else -> 0 })
             onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
                 override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    routingMode = when (position) { 1 -> "manual_openai"; 2 -> "manual_gemini"; 3 -> "all"; else -> "auto" }
+                    routingMode = when (position) { 1 -> "manual_openai"; 2 -> "manual_gemini"; else -> "auto" }
                 }
             }
         }
@@ -335,7 +343,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             store.keyFor(provider).takeIf { it.isNotBlank() }?.let { AiProviderCredential(provider, it, store.modelFor(provider)) }
         }
         if (credentials.isEmpty()) {
-            transcript.add(false to "No provider key is saved. Open Settings → AI Provider Manager, save a key, and test the connection.")
+            transcript.add(false to "No provider key is saved. Open Settings → Provider Manager, save a key, and test the connection.")
+            render(Page.AI); return
+        }
+        if (!hasValidatedInternet()) {
+            transcript.add(false to "1DS3J cannot verify internet access. Turn on Wi-Fi or mobile data, then try again.")
+            updateIsland(AssistantState.IDLE, "NO INTERNET", networkSummary())
             render(Page.AI); return
         }
         requestInFlight = true
@@ -544,6 +557,36 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun fullWidth() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun toast(value: String) = android.widget.Toast.makeText(this, value, android.widget.Toast.LENGTH_SHORT).show()
+
+    private fun networkSummary(): String {
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = manager.activeNetwork ?: return "●  OFFLINE"
+        val capabilities = manager.getNetworkCapabilities(network) ?: return "●  CONNECTED"
+        val transport = when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile data"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "Network"
+        }
+        return if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+            "●  $transport  ·  ONLINE"
+        } else {
+            "●  $transport  ·  CHECK"
+        }
+    }
+
+    private fun hasValidatedInternet(): Boolean {
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = manager.activeNetwork ?: return false
+        val capabilities = manager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::networkBadge.isInitialized) networkBadge.text = networkSummary()
+    }
 
     private fun bg() = if (lightTheme) Color.rgb(239, 245, 250) else Color.rgb(5, 10, 18)
     private fun panel() = if (lightTheme) Color.rgb(250, 252, 255) else Color.rgb(15, 26, 41)
