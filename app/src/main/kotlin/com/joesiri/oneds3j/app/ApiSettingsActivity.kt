@@ -11,11 +11,12 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import java.util.concurrent.Executors
 
-/** Provider settings. Secrets are encrypted locally with Android Keystore. */
+/** Provider settings. Keys are encrypted at rest by Android Keystore. */
 class ApiSettingsActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var providerInput: Spinner
@@ -27,38 +28,55 @@ class ApiSettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(7, 12, 20)
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(22, 24, 22, 20)
-            background = GradientDrawable().apply { setColor(Color.rgb(7, 12, 20)) }
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(BG, Color.rgb(14, 28, 43)))
         }
-        root.addView(text("HYBRID AI MANAGER", 12f, CYAN, true))
-        root.addView(text("OpenAI • Gemini • Cloud Gateway", 22f, WHITE, true))
-        root.addView(text("Choose a provider. Each provider has its own encrypted key and model setting.", 13f, MUTED, false))
-        root.addView(text("AI PROVIDER", 11f, CYAN, true))
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(body)
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        body.addView(text("1DS3J  /  AI SETTINGS", 11f, CYAN, true))
+        body.addView(text("Provider manager", 27f, WHITE, true))
+        body.addView(text("Save keys on this phone, then test the real provider connection.", 13f, MUTED, false))
+        body.addView(text("PROVIDER", 10f, CYAN, true))
         providerInput = Spinner(this).apply {
             adapter = ArrayAdapter(this@ApiSettingsActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf("OpenAI", "Google Gemini", "Cloud Gateway"))
             setSelection(providers.indexOf(store.activeProvider).coerceAtLeast(0))
         }
-        root.addView(providerInput, params(52))
-        root.addView(text("API SECRET", 11f, CYAN, true))
+        body.addView(providerInput, params(52))
+
+        body.addView(text("API SECRET", 10f, CYAN, true))
         keyInput = EditText(this).apply {
-            hint = "Paste selected provider key"
+            hint = "Paste API key (hidden)"
             setHintTextColor(MUTED); setTextColor(WHITE); textSize = 14f
-            inputType = 0x00000081
-            setPadding(14, 12, 14, 12)
-            background = rounded()
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setPadding(dp(14), dp(12), dp(14), dp(12)); background = fieldBackground()
         }
-        root.addView(keyInput, params(54))
-        root.addView(text("MODEL", 11f, CYAN, true))
+        body.addView(keyInput, params(54))
+
+        body.addView(text("MODEL ID", 10f, CYAN, true))
         modelInput = EditText(this).apply {
             setText(store.modelFor(store.activeProvider)); setTextColor(WHITE); textSize = 14f
-            setPadding(14, 12, 14, 12); background = rounded()
-            hint = "Enter model ID"
+            setPadding(dp(14), dp(12), dp(14), dp(12)); background = fieldBackground()
+            hint = "Enter provider model ID"
         }
-        root.addView(modelInput, params(52))
+        body.addView(modelInput, params(52))
+
+        status = text(
+            if (store.keyFor(store.activeProvider).isNotBlank()) "A key is saved for this provider." else "No key saved for this provider.",
+            12f, MUTED, true
+        )
+        status.background = fieldBackground()
+        status.setPadding(dp(12), dp(12), dp(12), dp(12))
+        body.addView(status, params(ViewGroup.LayoutParams.WRAP_CONTENT))
+
         providerInput.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
@@ -66,79 +84,88 @@ class ApiSettingsActivity : Activity() {
                 store.activeProvider = provider
                 modelInput.setText(store.modelFor(provider))
                 keyInput.text.clear()
-                keyInput.hint = if (store.keyFor(provider).isNotEmpty()) "A key is saved. Paste to replace it." else "Paste selected provider key"
-                status.text = if (store.keyFor(provider).isNotEmpty()) "SECRET SAVED FOR ${provider.uppercase()}" else "NO SECRET SAVED FOR ${provider.uppercase()}"
-                status.setTextColor(MUTED)
+                keyInput.hint = if (store.keyFor(provider).isNotBlank()) "A key is saved. Paste to replace it." else "Paste API key (hidden)"
+                setStatus(if (store.keyFor(provider).isNotBlank()) "Saved key found for ${provider.uppercase()}." else "No key saved for ${provider.uppercase()}.", MUTED)
             }
         }
-        root.addView(button("SAVE / REPLACE PROVIDER SETTINGS") {
+
+        body.addView(button("SAVE PROVIDER SETTINGS") {
             val provider = selectedProvider()
             val key = keyInput.text.toString().trim()
             val model = modelInput.text.toString().trim()
             if (key.isNotEmpty()) store.saveKey(provider, key)
-            if (model.isNotEmpty()) store.saveModel(provider, model)
+            if (model.isBlank()) {
+                setStatus("Enter a model ID before saving.", AMBER)
+                return@button
+            }
+            store.saveModel(provider, model)
             store.activeProvider = provider
             keyInput.text.clear()
-            keyInput.hint = if (store.keyFor(provider).isNotEmpty()) "Secret saved. Paste here to replace it." else "Paste selected provider key"
-            status.text = "SAVED SECURELY • ${provider.uppercase()}"
-            status.setTextColor(GREEN)
+            keyInput.hint = if (store.keyFor(provider).isNotBlank()) "Key saved. Paste here only to replace it." else "Paste API key (hidden)"
+            setStatus("SAVED SECURELY • ${provider.uppercase()}", MINT)
         })
-        root.addView(button("TEST SELECTED PROVIDER") {
+        body.addView(button("TEST SAVED / ENTERED KEY") {
             val provider = selectedProvider()
             val candidate = keyInput.text.toString().trim().ifEmpty { store.keyFor(provider) }
             val model = modelInput.text.toString().trim()
             if (candidate.isBlank()) {
-                status.text = "Add a key for ${provider.uppercase()} first."
+                setStatus("Save or enter a key for ${provider.uppercase()} first.", AMBER)
             } else if (model.isBlank()) {
-                status.text = "Enter a model ID first."
+                setStatus("Enter a model ID first.", AMBER)
             } else {
-                status.text = "Testing ${provider.uppercase()}…"
+                setStatus("Testing ${provider.uppercase()} over HTTPS…", MUTED)
                 executor.execute {
                     try {
                         OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).validateApiKey(candidate, model, provider)
-                        runOnUiThread { status.text = "CONNECTED • ${provider.uppercase()} ACCEPTED"; status.setTextColor(GREEN) }
+                        runOnUiThread { setStatus("CONNECTED • ${provider.uppercase()} ACCEPTED", MINT) }
                     } catch (e: Exception) {
-                        runOnUiThread { status.text = "NOT CONNECTED • ${e.message ?: "Check key, model, gateway and internet"}"; status.setTextColor(AMBER) }
+                        runOnUiThread { setStatus("NOT CONNECTED • ${e.message ?: "Check key, model, internet, and quota"}", AMBER) }
                     }
                 }
             }
         })
-        root.addView(button("REMOVE SELECTED PROVIDER KEY") {
+        body.addView(button("REMOVE SELECTED KEY") {
             val provider = selectedProvider()
             store.clearKey(provider)
             keyInput.text.clear()
-            keyInput.hint = "Paste selected provider key"
-            status.text = "Removed saved ${provider.uppercase()} key from this device."
-            status.setTextColor(AMBER)
+            setStatus("Removed saved ${provider.uppercase()} key from this phone.", AMBER)
         })
-        status = text("SELECT A PROVIDER TO CONFIGURE", 12f, MUTED, true)
-        root.addView(status)
-        root.addView(text("Cloud Gateway uses an OpenAI-compatible HTTPS endpoint configured on the trusted gateway host. Do not use a public unauthenticated bridge. API use may cost money; get the account owner's approval.", 11f, MUTED, false))
+        body.addView(text(
+            "OpenAI and Gemini use direct HTTPS requests. Your key is encrypted on this device and sent only to the provider you choose. Compare All may make multiple billable requests. Cloud Gateway is not active in this mobile build yet.",
+            11f, MUTED, false
+        ))
         root.addView(button("← BACK") { finish() })
         setContentView(root)
     }
 
     private fun selectedProvider() = providers[providerInput.selectedItemPosition.coerceIn(0, providers.lastIndex)]
+    private fun setStatus(message: String, color: Int) { status.text = message; status.setTextColor(color) }
 
     private fun text(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {
         text = value; textSize = size; setTextColor(color)
         if (bold) typeface = Typeface.DEFAULT_BOLD
-        gravity = Gravity.START; setPadding(0, 8, 0, 8)
+        gravity = Gravity.START; setPadding(0, dp(7), 0, dp(7))
     }
-    private fun params(height: Int) = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height).apply { bottomMargin = 10 }
-    private fun rounded() = GradientDrawable().apply { setColor(Color.rgb(25,39,56)); cornerRadius = 16f; setStroke(1, Color.rgb(43,70,88)) }
+    private fun params(height: Int) = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height).apply { bottomMargin = dp(10) }
+    private fun fieldBackground() = GradientDrawable().apply {
+        setColor(Color.rgb(22, 39, 56)); cornerRadius = dp(16).toFloat(); setStroke(dp(1), STROKE)
+    }
     private fun button(value: String, click: () -> Unit) = Button(this).apply {
-        text = value; isAllCaps = false; setTextColor(Color.rgb(7,12,20))
-        background = GradientDrawable().apply { setColor(CYAN); cornerRadius = 16f }
-        setOnClickListener { click() }
-        layoutParams = params(52)
+        text = value; isAllCaps = false; textSize = 13f; setTextColor(BG)
+        background = GradientDrawable().apply { setColor(CYAN); cornerRadius = dp(16).toFloat() }
+        setOnClickListener { click() }; layoutParams = params(54)
     }
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
     override fun onDestroy() { executor.shutdownNow(); super.onDestroy() }
+
     companion object {
-        private val CYAN = Color.rgb(104,224,247)
-        private val GREEN = Color.rgb(111,231,190)
-        private val AMBER = Color.rgb(255,190,102)
-        private val WHITE = Color.rgb(235,243,250)
-        private val MUTED = Color.rgb(151,169,188)
+        private val BG = Color.rgb(5, 11, 20)
+        private val CYAN = Color.rgb(98, 220, 246)
+        private val MINT = Color.rgb(110, 235, 190)
+        private val AMBER = Color.rgb(255, 190, 102)
+        private val WHITE = Color.rgb(239, 247, 255)
+        private val MUTED = Color.rgb(150, 171, 191)
+        private val STROKE = Color.rgb(49, 78, 98)
     }
 }

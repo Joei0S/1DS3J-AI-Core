@@ -3,109 +3,47 @@ package com.joesiri.oneds3j.app
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 data class BridgeHealth(val online: Boolean, val configured: Boolean)
 
-class OpenAiBackendClient(private val endpoint: String) {
-    private fun baseUrl(): String = endpoint.removeSuffix("/chat").removeSuffix("/")
-
+/**
+ * Provider client used directly by Android. OpenAI and Gemini requests use HTTPS
+ * and do not depend on a separately running Termux process or localhost bridge.
+ * API keys are supplied from ApiSecretStore at request time and are never logged.
+ */
+class OpenAiBackendClient(private val optionalBridgeEndpoint: String) {
     fun checkHealth(): BridgeHealth {
-        val healthUrl = baseUrl() + "/health"
-        require(healthUrl.startsWith("http://127.0.0.1:") || healthUrl.startsWith("https://")) {
-            "Use a local loopback or HTTPS AI gateway URL."
+        val endpoint = optionalBridgeEndpoint.removeSuffix("/chat").removeSuffix("/") + "/health"
+        if (!endpoint.startsWith("http://127.0.0.1:") && !endpoint.startsWith("https://")) {
+            return BridgeHealth(false, false)
         }
-        val connection = (URL(healthUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 5_000
-            readTimeout = 5_000
-            setRequestProperty("Accept", "application/json")
+        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"; connectTimeout = 2500; readTimeout = 2500
         }
-        try {
-            val status = connection.responseCode
-            if (status !in 200..299) return BridgeHealth(false, false)
-            val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            return BridgeHealth(
-                json.optString("status") == "ok",
-                json.optBoolean("configured", false) || json.optBoolean("acceptsAppSecret", false)
-            )
-        } finally {
-            connection.disconnect()
-        }
+        return try {
+            val code = connection.responseCode
+            if (code !in 200..299) BridgeHealth(false, false)
+            else {
+                val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                BridgeHealth(json.optString("status") == "ok", json.optBoolean("acceptsAppSecret"))
+            }
+        } finally { connection.disconnect() }
     }
 
     fun validateApiKey(apiKey: String, model: String, provider: String = "openai"): Boolean {
-        require(apiKey.isNotBlank()) { "API secret is empty." }
-        require(model.isNotBlank() && model.length <= 100) { "Enter a valid model name." }
-        val connection = (URL(baseUrl() + "/validate-key").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 60_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Accept", "application/json")
-        }
-        try {
-            connection.outputStream.use {
-                it.write(JSONObject().put("apiKey", apiKey).put("model", model)
-                    .put("provider", provider).toString().toByteArray(Charsets.UTF_8))
-            }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (status !in 200..299) {
-                val message = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                throw IllegalStateException(message?.takeIf { it.isNotBlank() } ?: "Provider validation failed (HTTP $status).")
-            }
-            return true
-        } finally {
-            connection.disconnect()
-        }
+        require(apiKey.isNotBlank()) { "API key is empty." }
+        require(model.isNotBlank()) { "Model ID is empty." }
+        val answer = requestProvider(provider, apiKey, model, "Reply with exactly: 1DS3J connected.", 32)
+        require(answer.isNotBlank()) { "The provider returned an empty validation response." }
+        return true
     }
 
-    fun sendMessage(
-        message: String,
-        apiKey: String,
-        model: String,
-        provider: String = "openai"
-    ): String {
+    fun sendMessage(message: String, apiKey: String, model: String, provider: String = "openai"): String {
         require(message.isNotBlank()) { "Message cannot be empty." }
-        require(apiKey.isNotBlank()) { "Add the selected provider's API secret in Settings." }
-        require(provider in setOf("openai", "gemini", "cloud")) { "Unsupported AI provider." }
-        require(endpoint.startsWith("http://127.0.0.1:") || endpoint.startsWith("https://")) {
-            "Use a local loopback or HTTPS AI gateway URL."
-        }
-
-        val connection = (URL(baseUrl() + "/chat").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 60_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Accept", "application/json")
-        }
-        try {
-            val payload = JSONObject()
-                .put("message", message)
-                .put("apiKey", apiKey)
-                .put("model", model)
-                .put("provider", provider)
-                .toString()
-            connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            val json = runCatching { JSONObject(body) }.getOrNull()
-            if (status !in 200..299) {
-                throw IllegalStateException(
-                    json?.optString("error")?.takeIf { it.isNotBlank() }
-                        ?: "AI gateway request failed (HTTP $status)."
-                )
-            }
-            return json?.optString("text")?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("AI gateway returned an empty response.")
-        } finally {
-            connection.disconnect()
-        }
+        return requestProvider(provider, apiKey, model, message, 900)
     }
 
     fun sendHybridMessage(
@@ -114,51 +52,138 @@ class OpenAiBackendClient(private val endpoint: String) {
         activeProvider: String,
         providers: List<AiProviderCredential>
     ): String {
-        require(mode in setOf("auto", "manual", "all")) { "Unsupported AI mode." }
-        require(providers.isNotEmpty()) { "Configure at least one AI provider in Settings." }
-        require(endpoint.startsWith("http://127.0.0.1:") || endpoint.startsWith("https://")) {
-            "Use a local loopback or HTTPS AI gateway URL."
+        require(message.isNotBlank()) { "Message cannot be empty." }
+        require(providers.isNotEmpty()) { "Save and test an OpenAI or Gemini API key in Settings." }
+        val usable = providers.filter { it.apiKey.isNotBlank() && it.model.isNotBlank() }
+        require(usable.isNotEmpty()) { "No valid provider configuration was found." }
+
+        return when (mode) {
+            "manual" -> {
+                val selected = usable.firstOrNull { it.provider == activeProvider }
+                    ?: throw IllegalStateException("No saved key for selected provider: $activeProvider.")
+                requestProvider(selected.provider, selected.apiKey, selected.model, message, 900)
+            }
+            "all" -> {
+                require(usable.size > 1) { "Compare all needs at least two configured providers." }
+                val pool = Executors.newFixedThreadPool(usable.size.coerceAtMost(3))
+                try {
+                    val futures = usable.map { item ->
+                        pool.submit<Pair<String, String>> {
+                            item.provider to requestProvider(item.provider, item.apiKey, item.model, message, 900)
+                        }
+                    }
+                    val results = futures.mapNotNull { future ->
+                        runCatching { future.get(100, TimeUnit.SECONDS) }.getOrNull()
+                    }
+                    require(results.isNotEmpty()) { "Every provider request failed. Check keys, model IDs, internet, and quotas." }
+                    results.joinToString("\n\n──────────────\n\n") { (provider, answer) ->
+                        "[${provider.uppercase()}]\n$answer"
+                    }
+                } finally { pool.shutdownNow() }
+            }
+            else -> {
+                val coding = Regex("\\b(code|coding|program|debug|kotlin|java|javascript|python|compile|build)\\b", RegexOption.IGNORE_CASE).containsMatchIn(message)
+                val preference = if (coding) listOf("openai", "gemini") else listOf("gemini", "openai")
+                val ordered = preference.mapNotNull { name -> usable.firstOrNull { it.provider == name } }
+                val candidates = ordered.ifEmpty { listOf(usable.first()) }
+                var lastError: Exception? = null
+                for (item in candidates) {
+                    try {
+                        return requestProvider(item.provider, item.apiKey, item.model, message, 900)
+                    } catch (error: Exception) { lastError = error }
+                }
+                throw IllegalStateException(lastError?.message ?: "All configured providers failed.")
+            }
         }
-        val payload = JSONObject()
-            .put("message", message)
-            .put("mode", mode)
-            .put("provider", activeProvider)
-        val items = org.json.JSONArray()
-        providers.forEach { item ->
-            items.put(JSONObject()
-                .put("provider", item.provider)
-                .put("apiKey", item.apiKey)
-                .put("model", item.model))
+    }
+
+    private fun requestProvider(provider: String, apiKey: String, model: String, prompt: String, maxTokens: Int): String {
+        require(apiKey.isNotBlank()) { "API key is empty." }
+        require(model.isNotBlank() && model.length <= 100) { "Enter a valid model ID." }
+        return when (provider.lowercase()) {
+            "openai" -> callOpenAI(apiKey, model, prompt, maxTokens)
+            "gemini" -> callGemini(apiKey, model, prompt, maxTokens)
+            "cloud" -> throw IllegalStateException("Cloud Gateway is not connected in this mobile build yet. Choose OpenAI or Gemini.")
+            else -> throw IllegalArgumentException("Unsupported provider: $provider")
         }
-        payload.put("providers", items)
-        val connection = (URL(baseUrl() + "/chat").openConnection() as HttpURLConnection).apply {
+    }
+
+    private fun callOpenAI(key: String, model: String, prompt: String, maxTokens: Int): String {
+        val body = JSONObject()
+            .put("model", model)
+            .put("instructions", "You are 1DS3J, a helpful personal AI assistant. Be honest, clear, respectful, and concise. Never claim to perform device actions unless they actually happened.")
+            .put("input", prompt)
+            .put("max_output_tokens", maxTokens)
+            .put("store", false)
+        val json = httpsJson(
+            "https://api.openai.com/v1/responses",
+            mapOf("Authorization" to "Bearer $key"),
+            body
+        )
+        val output = json.optJSONArray("output") ?: return json.optString("output_text")
+        val parts = mutableListOf<String>()
+        for (i in 0 until output.length()) {
+            val content = output.optJSONObject(i)?.optJSONArray("content") ?: continue
+            for (j in 0 until content.length()) {
+                val item = content.optJSONObject(j) ?: continue
+                if (item.optString("type") == "output_text") parts += item.optString("text")
+            }
+        }
+        return parts.joinToString("\n").trim().ifBlank { json.optString("output_text") }
+    }
+
+    private fun callGemini(key: String, model: String, prompt: String, maxTokens: Int): String {
+        val safeModel = URLEncoder.encode(model, "UTF-8")
+        val body = JSONObject()
+            .put("contents", org.json.JSONArray().put(
+                JSONObject().put("role", "user").put("parts", org.json.JSONArray().put(JSONObject().put("text", prompt)))
+            ))
+            .put("generationConfig", JSONObject().put("maxOutputTokens", maxTokens))
+        val json = httpsJson(
+            "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent",
+            mapOf("x-goog-api-key" to key),
+            body
+        )
+        val candidates = json.optJSONArray("candidates") ?: return ""
+        val output = mutableListOf<String>()
+        for (i in 0 until candidates.length()) {
+            val parts = candidates.optJSONObject(i)?.optJSONObject("content")?.optJSONArray("parts") ?: continue
+            for (j in 0 until parts.length()) output += parts.optJSONObject(j)?.optString("text").orEmpty()
+        }
+        return output.joinToString("").trim()
+    }
+
+    private fun httpsJson(url: String, headers: Map<String, String>, body: JSONObject): JSONObject {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 10_000
+            connectTimeout = 15_000
             readTimeout = 90_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
+            headers.forEach { (name, value) -> setRequestProperty(name, value) }
         }
         try {
-            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            val json = runCatching { JSONObject(body) }.getOrNull()
+            val responseText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = runCatching { JSONObject(responseText) }.getOrNull()
             if (status !in 200..299) {
-                throw IllegalStateException(json?.optString("error")?.takeIf { it.isNotBlank() }
-                    ?: "Hybrid AI request failed (HTTP $status).")
+                val providerMessage = json?.optJSONObject("error")?.optString("message")
+                    ?: json?.optString("message")
+                val message = when (status) {
+                    400 -> providerMessage?.takeIf { it.isNotBlank() } ?: "The provider rejected the model or request. Check the model ID."
+                    401, 403 -> "The provider rejected this key or its permissions. Replace the saved key."
+                    404 -> "Model or endpoint not found. Check the model ID."
+                    429 -> "Provider quota or rate limit reached. Check billing/quota before retrying."
+                    else -> providerMessage?.takeIf { it.isNotBlank() } ?: "Provider request failed (HTTP $status)."
+                }
+                throw IllegalStateException(message)
             }
-            return json?.optString("text")?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("Hybrid AI returned an empty response.")
-        } finally {
-            connection.disconnect()
-        }
+            return json ?: throw IllegalStateException("The provider returned invalid JSON.")
+        } finally { connection.disconnect() }
     }
 }
 
-data class AiProviderCredential(
-    val provider: String,
-    val apiKey: String,
-    val model: String
-)
+data class AiProviderCredential(val provider: String, val apiKey: String, val model: String)
