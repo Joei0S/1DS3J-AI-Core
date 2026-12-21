@@ -59,7 +59,7 @@ class ApiSecretStore(context: Context) {
 
     fun modelFor(provider: String): String {
         val safe = normalize(provider)
-        val fallback = if (safe == PROVIDER_GEMINI) "gemini-2.0-flash" else "gpt-4.1-mini"
+        val fallback = if (safe == PROVIDER_GEMINI) "gemini-3.8-flash" else "gpt-4.1-mini"
         return prefs.getString(modelKey(safe), fallback) ?: fallback
     }
 
