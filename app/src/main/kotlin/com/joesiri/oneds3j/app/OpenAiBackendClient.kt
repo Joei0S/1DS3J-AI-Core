@@ -100,12 +100,14 @@ class OpenAiBackendClient(private val optionalBridgeEndpoint: String) {
     private fun requestProvider(provider: String, apiKey: String, model: String, prompt: String, maxTokens: Int): String {
         require(apiKey.isNotBlank()) { "API key is empty." }
         require(model.isNotBlank() && model.length <= 100) { "Enter a valid model ID." }
-        return when (provider.lowercase()) {
+        val answer = when (provider.lowercase()) {
             "openai" -> callOpenAI(apiKey, model, prompt, maxTokens)
             "gemini" -> callGemini(apiKey, model, prompt, maxTokens)
             "cloud" -> throw IllegalStateException("Cloud Gateway is not connected in this mobile build yet. Choose OpenAI or Gemini.")
             else -> throw IllegalArgumentException("Unsupported provider: $provider")
         }
+        return answer.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("The provider accepted the request but returned no text. Try a different supported model.")
     }
 
     private fun callOpenAI(key: String, model: String, prompt: String, maxTokens: Int): String {
