@@ -24,7 +24,7 @@ class ApiSettingsActivity : Activity() {
     private lateinit var modelInput: EditText
     private lateinit var status: TextView
     private val store by lazy { ApiSecretStore(this) }
-    private val providers = listOf("openai", "gemini", "cloud")
+    private val providers = listOf("openai", "gemini")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,15 +93,20 @@ class ApiSettingsActivity : Activity() {
             val provider = selectedProvider()
             val key = keyInput.text.toString().trim()
             val model = modelInput.text.toString().trim()
-            if (key.isNotEmpty()) store.saveKey(provider, key)
             if (model.isBlank()) {
                 setStatus("Enter a model ID before saving.", AMBER)
+                return@button
+            }
+            if (key.isNotEmpty()) {
+                store.saveKey(provider, key)
+            } else if (store.keyFor(provider).isBlank()) {
+                setStatus("Paste an API key before saving this provider.", AMBER)
                 return@button
             }
             store.saveModel(provider, model)
             store.activeProvider = provider
             keyInput.text.clear()
-            keyInput.hint = if (store.keyFor(provider).isNotBlank()) "Key saved. Paste here only to replace it." else "Paste API key (hidden)"
+            keyInput.hint = "Key saved. Paste here only to replace it."
             setStatus("SAVED SECURELY • ${provider.uppercase()}", MINT)
         })
         body.addView(button("TEST SAVED / ENTERED KEY") {
@@ -131,7 +136,7 @@ class ApiSettingsActivity : Activity() {
             setStatus("Removed saved ${provider.uppercase()} key from this phone.", AMBER)
         })
         body.addView(text(
-            "OpenAI and Gemini use direct HTTPS requests. Your key is encrypted on this device and sent only to the provider you choose. Compare All may make multiple billable requests. Cloud Gateway is not active in this mobile build yet.",
+            "OpenAI and Gemini use direct HTTPS requests. Your key is encrypted on this device and sent only to the provider you choose. Compare All may make multiple billable requests. No API key is included in this app.",
             11f, MUTED, false
         ))
         root.addView(button("← BACK") { finish() })
