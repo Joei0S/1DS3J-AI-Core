@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.text.InputType
@@ -19,37 +21,48 @@ import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
-import android.widget.ArrayAdapter
 import android.widget.TextView
 import java.util.Locale
 import java.util.concurrent.Executors
 
+/**
+ * 1DS3J iOS-inspired personal AI launcher.
+ * The island is an in-app live status surface; it never implies OS-wide overlay access.
+ */
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private enum class Page(val label: String, val glyph: String) {
-        HOME("Home", "⌂"), APPS("Apps", "▦"), ASSISTANT("AI", "✳"),
-        TOOLS("Tools", "⌘"), SETTINGS("Settings", "⚙")
+        HOME("Home", "⌂"), APPS("Apps", "▦"), AI("AI", "✳"), CONTROL("Control", "⌘"), SETTINGS("Settings", "⚙")
     }
-
     private data class LaunchableApp(val label: String, val packageName: String, val icon: android.graphics.drawable.Drawable)
 
-    private val worker = Executors.newFixedThreadPool(2)
+    private val worker = Executors.newSingleThreadExecutor()
     private val transcript = mutableListOf<Pair<Boolean, String>>()
-    private lateinit var content: LinearLayout
-    private lateinit var nav: LinearLayout
+    private lateinit var pageContent: LinearLayout
+    private lateinit var navigation: LinearLayout
+    private lateinit var island: LinearLayout
     private lateinit var islandTitle: TextView
     private lateinit var islandDetail: TextView
+    private lateinit var islandGlyph: TextView
+    private lateinit var networkBadge: TextView
     private lateinit var tts: TextToSpeech
     private var ttsReady = false
     private var speakReplies = true
+    private var islandExpanded = false
     private var currentPage = Page.HOME
     private var appSearch = ""
-    private var mode = "auto"
+    private var routingMode = "auto"
+    private var lightTheme = true
+    private var requestInFlight = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = BG
-        window.navigationBarColor = BG
+        val prefs = getSharedPreferences("launcher_ui", MODE_PRIVATE)
+        if (!prefs.getBoolean("theme_initialized_v2", false)) {
+            prefs.edit().putBoolean("light_theme", true).putBoolean("theme_initialized_v2", true).apply()
+        }
+        lightTheme = prefs.getBoolean("light_theme", true)
+        window.statusBarColor = bg()
+        window.navigationBarColor = bg()
         window.decorView.systemUiVisibility = 0
         tts = TextToSpeech(this, this)
         buildShell()
@@ -59,142 +72,160 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun buildShell() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(8))
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(BG, Color.rgb(13, 25, 42), BG))
+            setPadding(dp(18), dp(7), dp(18), dp(7))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(bg(), Color.rgb(12, 24, 40), bg()))
         }
-        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
-        header.addView(text("1DS3J", 25f, CYAN, true).apply { letterSpacing = .13f }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        header.addView(text("● PERSONAL AI", 10f, MINT, true).apply {
-            background = pill(Color.rgb(14, 45, 47), Color.rgb(35, 112, 105))
-            setPadding(dp(13), dp(9), dp(13), dp(9))
-        })
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(label("1DS3J", 25f, accent(), true).apply { letterSpacing = .12f },
+            LinearLayout.LayoutParams(0, dp(47), 1f))
+        networkBadge = label(networkSummary(), 9f, mint(), true).apply {
+            background = shape(panelRaised(), stroke(), 30)
+            setPadding(dp(11), dp(8), dp(11), dp(8))
+            maxLines = 1
+        }
+        header.addView(networkBadge)
         root.addView(header)
 
-        val island = LinearLayout(this).apply {
+        island = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = pill(Color.BLACK, Color.rgb(45, 65, 82))
-            setPadding(dp(13), dp(9), dp(13), dp(9))
+            background = shape(Color.rgb(2, 7, 13), Color.rgb(54, 84, 106), 32)
+            setPadding(dp(15), dp(10), dp(15), dp(10))
             isClickable = true
-            setOnClickListener { render(Page.ASSISTANT) }
+            elevation = dp(5).toFloat()
+            setOnClickListener { toggleIsland() }
         }
-        val dot = TextView(this).apply { text = "●"; textSize = 12f; setTextColor(CYAN) }
-        island.addView(dot)
-        val islandCopy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(9), 0, 0, 0) }
-        islandTitle = text("1DS3J  •  STANDBY", 10f, TEXT, true)
-        islandDetail = text("Tap to talk or type a message", 10f, MUTED, false)
+        islandGlyph = label("✳", 17f, accent(), true)
+        island.addView(islandGlyph)
+        val islandCopy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+        islandTitle = label("1DS3J  ·  STANDBY", 10f, textColor(), true)
+        islandDetail = label("Tap to open your AI", 10f, muted(), false)
         islandCopy.addView(islandTitle); islandCopy.addView(islandDetail)
         island.addView(islandCopy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        island.addView(text("⌄", 18f, MUTED, true))
-        val islandParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        islandParams.topMargin = dp(7); islandParams.bottomMargin = dp(12)
-        root.addView(island, islandParams)
+        island.addView(label("⌄", 17f, muted(), true))
+        root.addView(island, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(5); bottomMargin = dp(14)
+        })
 
-        val scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false; overScrollMode = View.OVER_SCROLL_NEVER }
-        content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; setPadding(0, 0, 0, dp(12)) }
-        scroll.addView(content)
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true; clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        pageContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            setPadding(0, 0, 0, dp(14))
+        }
+        scroll.addView(pageContent)
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        nav = LinearLayout(this).apply {
+        navigation = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = pill(PANEL, STROKE)
+            background = shape(panel(), stroke(), 27)
             setPadding(dp(4), dp(4), dp(4), dp(4))
+            elevation = dp(7).toFloat()
         }
-        root.addView(nav, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62)))
+        root.addView(navigation, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(66)))
         setContentView(root)
     }
 
     private fun render(page: Page) {
         currentPage = page
-        content.removeAllViews()
+        pageContent.removeAllViews()
         when (page) {
             Page.HOME -> homePage()
             Page.APPS -> appsPage()
-            Page.ASSISTANT -> assistantPage()
-            Page.TOOLS -> toolsPage()
+            Page.AI -> assistantPage()
+            Page.CONTROL -> controlPage()
             Page.SETTINGS -> settingsPage()
         }
-        nav.removeAllViews()
+        navigation.removeAllViews()
         Page.values().forEach { item ->
-            val selected = item == page
-            val tab = TextView(this).apply {
-                text = "${item.glyph}\n${item.label}"
+            val selected = currentPage == item
+            val tab = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                textSize = 10f
-                setTextColor(if (selected) CYAN else MUTED)
-                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                if (selected) background = pill(Color.rgb(26, 55, 75), Color.TRANSPARENT)
-                setOnClickListener { render(item) }
-                isClickable = true
+                background = if (selected) shape(if (lightTheme) Color.rgb(220, 241, 250) else Color.rgb(29, 62, 82), Color.TRANSPARENT, 21) else null
                 setPadding(dp(2), dp(5), dp(2), dp(5))
+                isClickable = true
+                setOnClickListener { render(item) }
             }
-            nav.addView(tab, LinearLayout.LayoutParams(0, dp(52), 1f))
+            tab.addView(label(item.glyph, 18f, if (selected) accent() else muted(), selected).apply { gravity = Gravity.CENTER })
+            tab.addView(label(item.label, 9f, if (selected) accent() else muted(), selected).apply { gravity = Gravity.CENTER })
+            navigation.addView(tab, LinearLayout.LayoutParams(0, dp(56), 1f))
         }
     }
 
     private fun homePage() {
-        addText("YOUR WORLD. ONE ASSISTANT.", 10f, MUTED, true, dp(12))
-        addText("Good to see you.", 29f, TEXT, true, dp(2))
-        addText("Your apps, your AI, your command center.", 14f, MUTED, false, dp(14))
+        addText("YOUR SPACE     /     HOME", 10f, muted(), true, dp(12))
+        addText("Your world.\nYour intelligence.", 31f, textColor(), true, dp(5))
+        addText("A calmer home for everything you do.", 14f, muted(), false, dp(17))
 
-        val hero = card()
-        hero.addView(text("1DS3J INTELLIGENCE", 11f, CYAN, true))
-        hero.addView(AnimatedOrbView(this), LinearLayout.LayoutParams(dp(190), dp(190)).apply {
-            gravity = Gravity.CENTER; topMargin = dp(2); bottomMargin = dp(3)
+        val hero = card(28)
+        hero.addView(label("1DS3J INTELLIGENCE CORE", 10f, accent(), true))
+        hero.addView(AnimatedOrbView(this), LinearLayout.LayoutParams(dp(210), dp(190)).apply {
+            gravity = Gravity.CENTER; topMargin = dp(2); bottomMargin = dp(1)
         })
-        hero.addView(text("Ready when you are", 21f, TEXT, true).apply { gravity = Gravity.CENTER })
-        hero.addView(text("Voice • Chat • App control", 12f, MUTED, false).apply { gravity = Gravity.CENTER })
-        hero.addView(button("START ASSISTANT  →") { render(Page.ASSISTANT) }, match().apply { topMargin = dp(14) })
-        content.addView(hero)
+        hero.addView(label("Ready when you are", 21f, textColor(), true).apply { gravity = Gravity.CENTER })
+        hero.addView(label("Talk naturally. Think clearly. Stay in control.", 11f, muted(), false).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(13))
+        })
+        hero.addView(primaryButton("OPEN AI ASSISTANT  →") { render(Page.AI) })
+        pageContent.addView(hero)
 
-        addSection("QUICK LAUNCH")
-        val grid = GridLayout(this).apply { columnCount = 2; useDefaultMargins = false }
-        listOf(
-            Triple("All Apps", "Search and launch apps", Page.APPS),
-            Triple("AI Assistant", "Talk or type", Page.ASSISTANT),
-            Triple("Smart Tools", "Commands and shortcuts", Page.TOOLS),
-            Triple("System Setup", "AI and appearance", Page.SETTINGS)
-        ).forEach { (title, detail, target) ->
-            val tile = card().apply {
-                addView(text(title, 15f, CYAN, true))
-                addView(text(detail, 12f, MUTED, false))
-                setOnClickListener { render(target) }
+        addSection("YOUR APPS")
+        val shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("App Library" to "▦", "AI Assistant" to "✳", "Controls" to "⌘").forEachIndexed { index, item ->
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                background = shape(panel(), stroke(), 22)
+                setPadding(dp(8), dp(14), dp(8), dp(14))
+                isClickable = true
+                setOnClickListener { render(listOf(Page.APPS, Page.AI, Page.CONTROL)[index]) }
+                addView(label(item.second, 24f, accent(), true).apply { gravity = Gravity.CENTER })
+                addView(label(item.first, 10f, textColor(), true).apply { gravity = Gravity.CENTER })
             }
-            val p = GridLayout.LayoutParams().apply {
-                width = 0; columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                setMargins(dp(4), dp(4), dp(4), dp(4))
-            }
-            grid.addView(tile, p)
+            shortcuts.addView(tile, LinearLayout.LayoutParams(0, dp(91), 1f).apply {
+                if (index > 0) leftMargin = dp(8)
+            })
         }
-        content.addView(grid)
-        val saved = ApiSecretStore(this)
-        val configured = ApiSecretStore.PROVIDERS.count { saved.keyFor(it).isNotBlank() }
-        statusCard("AI CONNECTION", if (configured > 0) "$configured provider key(s) saved securely" else "No provider key saved",
-            "Keys stay encrypted on this device. Open Settings to test a real provider connection.")
+        pageContent.addView(shortcuts)
+        addSection("CONNECTION")
+        statusCard("MOBILE INTERNET", networkSummary(),
+            "1DS3J uses your phone's current Wi-Fi or mobile-data connection. No separate mobile-data login is required.")
+        val store = ApiSecretStore(this)
+        val active = store.activeProvider.uppercase()
+        val configured = listOf("openai", "gemini").count { store.keyFor(it).isNotBlank() }
+        addSection("AI STATUS")
+        statusCard("PROVIDER ROUTER", if (configured == 0) "Waiting for a provider" else "$configured provider(s) saved",
+            "Active route: $active  ·  Saved keys are not proof of a working connection. Use Test in Settings.")
+        addSection("DESIGNED AROUND YOU")
+        statusCard("PRIVATE BY DESIGN", "You stay in control",
+            "Voice starts only when you tap the mic. Screen sharing and sensitive actions must be explicitly approved.")
     }
 
     private fun appsPage() {
-        addText("App Library", 27f, TEXT, true, dp(4))
-        addText("Search and open apps installed on this phone.", 13f, MUTED, false, dp(12))
+        addText("YOUR SPACE     /     APPS", 10f, muted(), true, dp(12))
+        addText("App Library", 29f, textColor(), true, dp(4))
+        addText("Find an app and open it in one tap.", 13f, muted(), false, dp(14))
         val search = EditText(this).apply {
-            hint = "Search apps..."
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT
-            setTextColor(TEXT); setHintTextColor(MUTED); textSize = 15f
-            setPadding(dp(15), dp(12), dp(15), dp(12)); background = pill(PANEL_ALT, STROKE)
+            hint = "⌕   Search your apps"
+            setSingleLine(true); inputType = InputType.TYPE_CLASS_TEXT
+            setTextColor(textColor()); setHintTextColor(muted()); textSize = 14f
+            setPadding(dp(16), dp(13), dp(16), dp(13)); background = shape(panelRaised(), stroke(), 18)
             setText(appSearch)
-            addTextChangedListener(SimpleTextWatcher { appSearch = it; renderAppGrid() })
+            addTextChangedListener(LauncherTextWatcher { appSearch = it; renderAppGrid() })
         }
-        content.addView(search, match().apply { bottomMargin = dp(12) })
+        pageContent.addView(search, fullWidth().apply { bottomMargin = dp(13) })
         val grid = GridLayout(this).apply { columnCount = 4; useDefaultMargins = false; id = APP_GRID_ID }
-        content.addView(grid, match())
+        pageContent.addView(grid, fullWidth())
         fillAppGrid(grid)
-        addText("Only launchable apps are shown. App availability depends on the phone and Android permissions.", 10f, MUTED, false, dp(10))
+        addText("Apps shown here are installed launchable apps on this device.", 10f, muted(), false, dp(10))
     }
 
     private fun renderAppGrid() {
-        val grid = content.findViewById<GridLayout>(APP_GRID_ID) ?: return
+        val grid = pageContent.findViewById<GridLayout>(APP_GRID_ID) ?: return
         fillAppGrid(grid)
     }
 
@@ -204,19 +235,21 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         apps.forEach { app ->
             val tile = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-                setPadding(dp(4), dp(10), dp(4), dp(10))
+                background = shape(panel(), Color.TRANSPARENT, 19)
+                setPadding(dp(3), dp(10), dp(3), dp(9))
                 isClickable = true
                 setOnClickListener { launchApp(app.packageName) }
             }
-            val icon = ImageView(this).apply { setImageDrawable(app.icon); scaleType = ImageView.ScaleType.FIT_CENTER }
-            tile.addView(icon, LinearLayout.LayoutParams(dp(46), dp(46)))
-            tile.addView(text(app.label, 10f, TEXT, false).apply { gravity = Gravity.CENTER; maxLines = 2 })
+            tile.addView(ImageView(this).apply {
+                setImageDrawable(app.icon); scaleType = ImageView.ScaleType.FIT_CENTER
+            }, LinearLayout.LayoutParams(dp(43), dp(43)))
+            tile.addView(label(app.label, 9f, textColor(), false).apply { gravity = Gravity.CENTER; maxLines = 2 })
             grid.addView(tile, GridLayout.LayoutParams().apply {
                 width = 0; columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                setMargins(dp(2), dp(3), dp(2), dp(3))
+                setMargins(dp(3), dp(3), dp(3), dp(5))
             })
         }
-        if (apps.isEmpty()) grid.addView(text("No matching apps found.", 13f, MUTED, false))
+        if (apps.isEmpty()) grid.addView(label("No matching apps found.", 13f, muted(), false))
     }
 
     @Suppress("DEPRECATION")
@@ -225,69 +258,74 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         return packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
             .mapNotNull { info ->
                 val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-                val label = info.loadLabel(packageManager)?.toString() ?: pkg
-                LaunchableApp(label, pkg, info.loadIcon(packageManager))
-            }
-            .distinctBy { it.packageName }
-            .sortedBy { it.label.lowercase(Locale.ROOT) }
+                LaunchableApp(info.loadLabel(packageManager).toString(), pkg, info.loadIcon(packageManager))
+            }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale.ROOT) }
     }
 
     private fun launchApp(packageName: String) {
-        val launch = packageManager.getLaunchIntentForPackage(packageName)
-        if (launch != null) startActivity(launch)
-        else toast("This app cannot be opened from the launcher.")
+        packageManager.getLaunchIntentForPackage(packageName)?.let(::startActivity)
+            ?: toast("This app cannot be opened from the launcher.")
     }
 
     private fun assistantPage() {
-        addText("Your Assistant", 27f, TEXT, true, dp(3))
-        addText("OpenAI and Gemini • direct secure HTTPS requests", 12f, MUTED, false, dp(10))
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        modeRow.addView(text("ROUTING", 10f, CYAN, true), LinearLayout.LayoutParams(0, dp(42), 1f))
-        val modePicker = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("Automatic", "Manual", "Compare all (may cost more)"))
-            setSelection(when (mode) { "manual" -> 1; "all" -> 2; else -> 0 })
+        addText("YOUR SPACE     /     AI", 10f, muted(), true, dp(10))
+        addText("Talk to 1DS3J", 28f, textColor(), true, dp(3))
+        addText("A personal AI across your configured providers.", 12f, muted(), false, dp(12))
+
+        val routing = card(20)
+        routing.orientation = LinearLayout.HORIZONTAL
+        routing.gravity = Gravity.CENTER_VERTICAL
+        routing.addView(label("AI ROUTING", 10f, accent(), true), LinearLayout.LayoutParams(0, dp(38), 1f))
+        val route = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Automatic", "OpenAI", "Gemini"))
+            setSelection(when (routingMode) { "manual_openai" -> 1; "manual_gemini" -> 2; else -> 0 })
             onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
                 override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    mode = when (position) { 1 -> "manual"; 2 -> "all"; else -> "auto" }
+                    routingMode = when (position) { 1 -> "manual_openai"; 2 -> "manual_gemini"; else -> "auto" }
                 }
             }
         }
-        modeRow.addView(modePicker)
-        content.addView(modeRow)
-        val transcriptBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = pill(Color.rgb(8, 17, 29), STROKE)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+        routing.addView(route)
+        pageContent.addView(routing)
+
+        val transcriptPanel = card(22)
+        if (transcript.isEmpty()) {
+            transcriptPanel.addView(label("✳", 26f, accent(), true))
+            transcriptPanel.addView(label("Hello. I'm 1DS3J.", 18f, textColor(), true))
+            transcriptPanel.addView(label("Ask a question, explore an idea, or use the microphone to speak. Save and test an API key in Settings first.", 12f, muted(), false))
         }
-        if (transcript.isEmpty()) transcriptBox.addView(text("Hi. I’m 1DS3J.\n\nSave and test an OpenAI or Gemini key in Settings, then ask me anything.", 14f, MUTED, false))
-        transcript.forEach { (user, message) ->
-            val bubble = text(message, 14f, if (user) TEXT else MINT, false)
-            bubble.background = pill(if (user) Color.rgb(34, 64, 87) else Color.rgb(20, 39, 51), Color.TRANSPARENT)
-            bubble.setPadding(dp(11), dp(9), dp(11), dp(9))
-            val p = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            p.bottomMargin = dp(8)
-            transcriptBox.addView(bubble, p)
+        transcript.forEach { (fromUser, message) ->
+            val bubble = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = shape(if (fromUser) accentSurface() else panelRaised(), if (fromUser) Color.TRANSPARENT else stroke(), 18)
+                setPadding(dp(13), dp(10), dp(13), dp(10))
+            }
+            bubble.addView(label(if (fromUser) "YOU" else "1DS3J", 9f, if (fromUser) accent() else mint(), true))
+            bubble.addView(label(message, 13f, textColor(), false))
+            transcriptPanel.addView(bubble, fullWidth().apply { bottomMargin = dp(9) })
         }
-        content.addView(transcriptBox, match().apply { bottomMargin = dp(10) })
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        pageContent.addView(transcriptPanel, fullWidth().apply { bottomMargin = dp(10) })
+
+        val compose = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
         val input = EditText(this).apply {
-            hint = "Message 1DS3J..."
-            setTextColor(TEXT); setHintTextColor(MUTED); textSize = 14f
+            hint = "Message your AI…"
+            setTextColor(textColor()); setHintTextColor(muted()); textSize = 14f
             minLines = 1; maxLines = 4
-            setPadding(dp(12), dp(10), dp(12), dp(10)); background = pill(PANEL_ALT, STROKE)
+            setPadding(dp(14), dp(11), dp(14), dp(11)); background = shape(panelRaised(), stroke(), 19)
             imeOptions = EditorInfo.IME_ACTION_SEND
         }
-        row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(smallButton("➤") { sendFrom(input) }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(6) })
-        row.addView(smallButton("🎙") { startVoiceInput() }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(5) })
-        content.addView(row)
-        val speakToggle = TextView(this).apply {
-            text = if (speakReplies) "🔊 Voice replies ON  ·  tap to mute" else "🔇 Voice replies OFF  ·  tap to enable"
-            textSize = 11f; setTextColor(CYAN); setPadding(0, dp(10), 0, dp(4))
-            setOnClickListener { speakReplies = !speakReplies; render(Page.ASSISTANT) }
-        }
-        content.addView(speakToggle)
+        compose.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        compose.addView(roundAction("↑", "Send message") { sendFrom(input) }, LinearLayout.LayoutParams(dp(47), dp(47)).apply { leftMargin = dp(6) })
+        compose.addView(roundAction("◉", "Start voice input") { startVoiceInput() }, LinearLayout.LayoutParams(dp(47), dp(47)).apply { leftMargin = dp(5) })
+        pageContent.addView(compose)
+        val voice = label(if (speakReplies) "◖  Voice replies enabled  ·  tap to mute" else "◖  Voice replies muted  ·  tap to enable", 10f, accent(), true)
+        voice.setPadding(dp(4), dp(10), 0, dp(5))
+        voice.setOnClickListener { speakReplies = !speakReplies; render(Page.AI) }
+        pageContent.addView(voice)
         input.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_SEND) { sendFrom(input); true } else false
         }
@@ -295,38 +333,56 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun sendFrom(input: EditText) {
         val message = input.text.toString().trim()
-        if (message.isEmpty()) return
+        if (message.isEmpty() || requestInFlight) return
         input.setText("")
+        sendMessage(message)
+    }
+
+    private fun sendMessage(message: String) {
         transcript.add(true to message)
-        render(Page.ASSISTANT)
+        render(Page.AI)
         val store = ApiSecretStore(this)
-        val providerKeys = ApiSecretStore.PROVIDERS.mapNotNull { provider ->
-            val key = store.keyFor(provider)
-            if (key.isBlank()) null else AiProviderCredential(provider, key, store.modelFor(provider))
+        val credentials = listOf("openai", "gemini").mapNotNull { provider ->
+            store.keyFor(provider).takeIf { it.isNotBlank() }?.let { AiProviderCredential(provider, it, store.modelFor(provider)) }
         }
-        if (providerKeys.isEmpty()) {
-            transcript.add(false to "No API key is saved yet. Open Settings → AI Providers, save a key, and test it.")
-            render(Page.ASSISTANT)
-            return
+        if (credentials.isEmpty()) {
+            transcript.add(false to "No provider key is saved. Open Settings → Provider Manager, save a key, and test the connection.")
+            render(Page.AI); return
         }
-        updateIsland(AssistantState.THINKING, "THINKING", "Working on your request…")
+        if (!hasValidatedInternet()) {
+            transcript.add(false to "1DS3J cannot verify internet access. Turn on Wi-Fi or mobile data, then try again.")
+            updateIsland(AssistantState.IDLE, "NO INTERNET", networkSummary())
+            render(Page.AI); return
+        }
+        requestInFlight = true
+        updateIsland(AssistantState.THINKING, "THINKING", "Preparing a secure provider request…")
         worker.execute {
             try {
-                val reply = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL)
-                    .sendHybridMessage(message, mode, store.activeProvider, providerKeys)
+                val selectedMode = when (routingMode) {
+                    "manual_openai" -> "manual"
+                    "manual_gemini" -> "manual"
+                    else -> routingMode
+                }
+                val selectedProvider = when (routingMode) {
+                    "manual_openai" -> "openai"
+                    "manual_gemini" -> "gemini"
+                    else -> store.activeProvider
+                }
+                val answer = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL)
+                    .sendHybridMessage(message, selectedMode, selectedProvider, credentials)
                 runOnUiThread {
-                    transcript.add(false to reply)
-                    updateIsland(AssistantState.SPEAKING, "1DS3J REPLIED", reply.take(70))
-                    if (speakReplies && ttsReady) tts.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "1ds3j_reply")
-                    render(Page.ASSISTANT)
-                    islandTitle.text = "1DS3J  •  READY"
-                    islandDetail.text = "Tap to continue your conversation"
+                    requestInFlight = false
+                    transcript.add(false to answer)
+                    updateIsland(AssistantState.SPEAKING, "1DS3J SPEAKING", "Your answer is ready")
+                    if (speakReplies && ttsReady) tts.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "1ds3j_answer")
+                    render(Page.AI)
                 }
             } catch (error: Exception) {
                 runOnUiThread {
-                    transcript.add(false to "AI request failed: ${error.message ?: "Unknown error"}.\n\nCheck the saved key, model ID, internet connection, and provider quota.")
+                    requestInFlight = false
+                    transcript.add(false to "I couldn't complete that request. ${error.message ?: "Check the provider key, model, internet and quota."}")
                     updateIsland(AssistantState.IDLE, "NEEDS ATTENTION", "Check AI provider settings")
-                    render(Page.ASSISTANT)
+                    render(Page.AI)
                 }
             }
         }
@@ -343,149 +399,208 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             updateIsland(AssistantState.LISTENING, "LISTENING", "Speak now…")
             startActivityForResult(intent, VOICE_REQUEST)
         } catch (_: Exception) {
-            updateIsland(AssistantState.IDLE, "VOICE UNAVAILABLE", "Speech service not available")
+            updateIsland(AssistantState.IDLE, "VOICE UNAVAILABLE", "Speech recognition service unavailable")
             toast("Speech recognition is not available on this phone.")
         }
     }
 
-    @Deprecated("Uses the platform speech recognizer activity for broad Android compatibility.")
+    @Deprecated("Platform speech recognizer activity is used for Android compatibility.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == VOICE_REQUEST) {
-            val spoken = if (resultCode == RESULT_OK) data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() else null
-            if (!spoken.isNullOrBlank()) {
-                updateIsland(AssistantState.THINKING, "YOU SAID", spoken)
-                val store = ApiSecretStore(this)
-                val keys = ApiSecretStore.PROVIDERS.mapNotNull { p -> store.keyFor(p).takeIf { it.isNotBlank() }?.let { AiProviderCredential(p, it, store.modelFor(p)) } }
-                if (keys.isEmpty()) {
-                    transcript.add(false to "Voice input received: $spoken\nSave an AI provider key in Settings before asking questions.")
-                    render(Page.ASSISTANT)
-                } else {
-                    transcript.add(true to spoken)
-                    val message = spoken
-                    worker.execute {
-                        try {
-                            val answer = OpenAiBackendClient(BuildConfig.AI_BACKEND_URL).sendHybridMessage(message, mode, store.activeProvider, keys)
-                            runOnUiThread {
-                                transcript.add(false to answer)
-                                updateIsland(AssistantState.SPEAKING, "1DS3J REPLIED", answer.take(70))
-                                if (speakReplies && ttsReady) tts.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "1ds3j_voice_reply")
-                                render(Page.ASSISTANT)
-                            }
-                        } catch (e: Exception) {
-                            runOnUiThread { transcript.add(false to "AI request failed: ${e.message}"); updateIsland(AssistantState.IDLE, "ERROR", "Check provider settings"); render(Page.ASSISTANT) }
-                        }
-                    }
-                    render(Page.ASSISTANT)
-                }
-            } else updateIsland(AssistantState.IDLE, "STANDBY", "Tap the mic to speak")
+        if (requestCode != VOICE_REQUEST) return
+        val spoken = if (resultCode == RESULT_OK) data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() else null
+        if (spoken.isNullOrBlank()) {
+            updateIsland(AssistantState.IDLE, "STANDBY", "Tap the mic when you want to speak")
+        } else {
+            updateIsland(AssistantState.THINKING, "VOICE RECEIVED", "Sending your request to 1DS3J")
+            sendMessage(spoken)
         }
     }
 
-    private fun toolsPage() {
-        addText("Smart Control", 27f, TEXT, true, dp(4))
-        addText("Commands are permission-based and never pretend an action happened.", 12f, MUTED, false, dp(14))
-        val commands = listOf("Open Home" to Page.HOME, "Open Apps" to Page.APPS, "Open AI Chat" to Page.ASSISTANT, "Open Settings" to Page.SETTINGS)
-        commands.forEach { (label, target) ->
-            val row = card().apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                addView(text(label, 15f, TEXT, true), LinearLayout.LayoutParams(0, dp(40), 1f))
-                addView(text("→", 20f, CYAN, true))
-                setOnClickListener { render(target) }
-            }
-            content.addView(row)
+    private fun controlPage() {
+        addText("YOUR SPACE     /     CONTROL", 10f, muted(), true, dp(10))
+        addText("Command center", 28f, textColor(), true, dp(4))
+        addText("Quick routes and permission-aware assistant tools.", 12f, muted(), false, dp(12))
+        listOf(
+            Triple("Open App Library", "Find and launch installed apps", Page.APPS),
+            Triple("Open AI Conversation", "Voice and text assistant", Page.AI),
+            Triple("Open Personalization", "Theme and privacy controls", Page.SETTINGS),
+            Triple("Return Home", "Your launcher overview", Page.HOME)
+        ).forEach { (title, detail, page) ->
+            val item = card(19)
+            item.orientation = LinearLayout.HORIZONTAL; item.gravity = Gravity.CENTER_VERTICAL
+            val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            copy.addView(label(title, 14f, textColor(), true))
+            copy.addView(label(detail, 10f, muted(), false))
+            item.addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            item.addView(label("›", 25f, accent(), true))
+            item.setOnClickListener { render(page) }
+            pageContent.addView(item)
         }
-        statusCard("VOICE CONTROL", "Tap-to-talk enabled", "This build uses Android speech recognition while the app is open. It does not run a hidden always-on microphone or wake-word service.")
-        statusCard("APP CONTROL", "Launch installed apps", "Use the Apps tab to search and launch apps available on this phone.")
+        statusCard("VOICE", "Tap-to-talk is ready", "This version starts Android speech recognition only after you tap the microphone. Always-on wake-word detection is not active.")
+        statusCard("SCREEN UNDERSTANDING", "Permission-based feature", "Screen capture must be started through Android's system consent dialog. No background screen recording is performed.")
+        statusCard("DEVICE ACTIONS", "User-confirmed controls", "The assistant can open apps inside this launcher. Sensitive actions and Accessibility access are never silently enabled.")
     }
 
     private fun settingsPage() {
-        addText("System Settings", 27f, TEXT, true, dp(4))
-        addText("Personalize your assistant and manage provider access.", 13f, MUTED, false, dp(12))
+        addText("YOUR SPACE     /     SETTINGS", 10f, muted(), true, dp(10))
+        addText("Personalize", 28f, textColor(), true, dp(4))
+        addText("Your assistant. Your rules.", 13f, muted(), false, dp(12))
         val store = ApiSecretStore(this)
-        ApiSecretStore.PROVIDERS.forEach { provider ->
-            val model = store.modelFor(provider)
-            val saved = store.keyFor(provider).isNotBlank()
-            statusCard(provider.uppercase(), if (saved) "Secret saved securely" else "Not configured",
-                "Model: $model")
+        val api = card(23)
+        api.addView(label("AI PROVIDERS", 10f, accent(), true))
+        api.addView(label("Secure connection manager", 18f, textColor(), true))
+        listOf("openai", "gemini").forEach { provider ->
+            api.addView(label("${provider.uppercase()}  ·  ${if (store.keyFor(provider).isNotBlank()) "KEY SAVED" else "NOT CONFIGURED"}", 10f,
+                if (store.keyFor(provider).isNotBlank()) mint() else muted(), true))
+            api.addView(label("Model: ${store.modelFor(provider)}", 10f, muted(), false))
         }
-        val api = card()
-        api.addView(text("AI PROVIDER MANAGER", 11f, CYAN, true))
-        api.addView(text("Save, replace, remove, and test OpenAI / Gemini keys.", 13f, MUTED, false))
-        api.addView(button("OPEN AI PROVIDER SETTINGS") { startActivity(Intent(this, ApiSettingsActivity::class.java)) }, match())
-        content.addView(api)
-        val theme = card()
-        theme.addView(text("APPEARANCE", 11f, CYAN, true))
-        theme.addView(text("Obsidian Glass", 18f, TEXT, true))
-        theme.addView(text("Dark glass surfaces, layered depth, soft blue glow, and compact controls.", 12f, MUTED, false))
-        content.addView(theme)
-        val privacy = card()
-        privacy.addView(text("PRIVACY & PERMISSIONS", 11f, CYAN, true))
-        privacy.addView(text("Encrypted keys • HTTPS provider calls • user-started voice input", 14f, TEXT, true))
-        privacy.addView(text("Voice recognition starts only after tapping the microphone. Provider requests may use paid API quota.", 12f, MUTED, false))
-        content.addView(privacy)
+        api.addView(primaryButton("MANAGE API KEYS  →") {
+            startActivity(Intent(this, ApiSettingsActivity::class.java))
+        })
+        pageContent.addView(api)
+
+        val appearance = card(22)
+        appearance.addView(label("APPEARANCE", 10f, accent(), true))
+        appearance.addView(label(if (lightTheme) "Pearl Glass" else "Obsidian Glass", 18f, textColor(), true))
+        appearance.addView(label("Choose the visual mood of your launcher.", 11f, muted(), false))
+        appearance.addView(primaryButton(if (lightTheme) "SWITCH TO OBSIDIAN" else "SWITCH TO PEARL") {
+            lightTheme = !lightTheme
+            getSharedPreferences("launcher_ui", MODE_PRIVATE).edit().putBoolean("light_theme", lightTheme).apply()
+            window.statusBarColor = bg(); window.navigationBarColor = bg()
+            buildShell(); render(currentPage)
+        })
+        pageContent.addView(appearance)
+
+        statusCard("PRIVACY", "Encrypted provider secrets",
+            "API keys are encrypted with Android Keystore and sent over HTTPS to the selected provider. Never paste a key into chat.")
+        statusCard("MICROPHONE", "User-started only",
+            "The mic is activated only after you tap the microphone. No hidden always-on recording is running.")
+        statusCard("SCREEN & ACCESSIBILITY", "Explicit permission required",
+            "Screen capture and accessibility-based features need separate Android consent and clear in-app controls.")
+    }
+
+    private fun toggleIsland() {
+        islandExpanded = !islandExpanded
+        island.animate().scaleX(if (islandExpanded) 1.015f else 1f).scaleY(if (islandExpanded) 1.06f else 1f).setDuration(180).start()
+        islandDetail.text = if (islandExpanded) "Tap to open AI  ·  ${AssistantStateBus.state.name}" else "Tap to open your AI"
+        islandTitle.text = if (islandExpanded) "1DS3J  ·  LIVE COMMAND CENTER" else "1DS3J  ·  STANDBY"
+        islandGlyph.text = if (islandExpanded) "⌃" else "✳"
     }
 
     private fun updateIsland(state: AssistantState, title: String, detail: String) {
         AssistantStateBus.set(state)
-        islandTitle.text = "1DS3J  •  $title"
-        islandDetail.text = detail
+        islandTitle.text = "1DS3J  ·  $title"
+        islandDetail.text = detail.take(72)
+        islandGlyph.text = when (state) {
+            AssistantState.IDLE -> "✳"
+            AssistantState.LISTENING -> "◉"
+            AssistantState.THINKING -> "◌"
+            AssistantState.SPEAKING -> "♫"
+            AssistantState.LOOKING -> "◈"
+        }
+        islandGlyph.setTextColor(if (state == AssistantState.THINKING) warm() else accent())
     }
 
     private fun statusCard(title: String, value: String, detail: String) {
-        val box = card()
-        box.addView(text(title, 10f, CYAN, true))
-        box.addView(text(value, 16f, TEXT, true))
-        box.addView(text(detail, 12f, MUTED, false))
-        content.addView(box)
+        val box = card(20)
+        box.addView(label(title, 10f, accent(), true))
+        box.addView(label(value, 15f, textColor(), true))
+        box.addView(label(detail, 11f, muted(), false))
+        pageContent.addView(box)
     }
 
     private fun addSection(value: String) {
-        content.addView(text(value, 11f, CYAN, true).apply { setPadding(0, dp(14), 0, dp(7)) })
+        pageContent.addView(label(value, 10f, accent(), true).apply { setPadding(dp(2), dp(16), 0, dp(8)) })
     }
 
     private fun addText(value: String, size: Float, color: Int, bold: Boolean, bottom: Int) {
-        content.addView(text(value, size, color, bold).apply { setPadding(0, 0, 0, bottom) })
+        pageContent.addView(label(value, size, color, bold).apply { setPadding(dp(2), 0, 0, bottom) })
     }
 
-    private fun card() = LinearLayout(this).apply {
+    private fun card(radius: Int = 22) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(PANEL, Color.rgb(17, 37, 55))).apply {
-            cornerRadius = dp(24).toFloat(); setStroke(dp(1), STROKE)
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(panel(), panelRaised())).apply {
+            cornerRadius = dp(radius).toFloat()
+            setStroke(dp(1), stroke())
         }
         setPadding(dp(16), dp(16), dp(16), dp(16))
-        val p = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        p.bottomMargin = dp(12)
-        layoutParams = p
+        layoutParams = fullWidth().apply { bottomMargin = dp(11) }
+        elevation = dp(2).toFloat()
     }
 
-    private fun text(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {
+    private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {
         text = value; textSize = size; setTextColor(color)
         if (bold) typeface = Typeface.create("sans-serif", Typeface.BOLD)
         gravity = Gravity.START
-        setPadding(0, dp(4), 0, dp(4))
+        setPadding(0, dp(3), 0, dp(3))
     }
 
-    private fun button(label: String, click: () -> Unit) = TextView(this).apply {
-        text = label; gravity = Gravity.CENTER; textSize = 14f
-        typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.rgb(4, 18, 30))
-        background = pill(CYAN, Color.TRANSPARENT); setPadding(dp(14), dp(14), dp(14), dp(14))
-        setOnClickListener { click() }
+    private fun primaryButton(value: String, click: () -> Unit) = TextView(this).apply {
+        text = value; gravity = Gravity.CENTER; textSize = 12f
+        typeface = Typeface.DEFAULT_BOLD; setTextColor(if (lightTheme) Color.WHITE else Color.rgb(3, 15, 26))
+        background = shape(if (lightTheme) Color.rgb(33, 119, 157) else accent(), Color.TRANSPARENT, 18)
+        setPadding(dp(14), dp(15), dp(14), dp(15))
+        isClickable = true; setOnClickListener { click() }
+        layoutParams = fullWidth().apply { topMargin = dp(11) }
     }
 
-    private fun smallButton(label: String, click: () -> Unit) = TextView(this).apply {
-        text = label; gravity = Gravity.CENTER; textSize = 17f; setTextColor(TEXT)
-        background = pill(PANEL_ALT, STROKE); setOnClickListener { click() }
+    private fun roundAction(value: String, description: String, click: () -> Unit) = TextView(this).apply {
+        text = value; contentDescription = description
+        gravity = Gravity.CENTER; textSize = 19f; setTextColor(accent())
+        background = shape(panelRaised(), stroke(), 18)
+        isClickable = true; setOnClickListener { click() }
     }
 
-    private fun pill(fill: Int, stroke: Int) = GradientDrawable().apply {
-        setColor(fill); cornerRadius = dp(22).toFloat()
-        if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
+    private fun shape(fill: Int, border: Int, radius: Int) = GradientDrawable().apply {
+        setColor(fill); cornerRadius = dp(radius).toFloat()
+        if (border != Color.TRANSPARENT) setStroke(dp(1), border)
     }
 
-    private fun match() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    private fun fullWidth() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun toast(value: String) = android.widget.Toast.makeText(this, value, android.widget.Toast.LENGTH_SHORT).show()
+
+    private fun networkSummary(): String {
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = manager.activeNetwork ?: return "●  OFFLINE"
+        val capabilities = manager.getNetworkCapabilities(network) ?: return "●  CONNECTED"
+        val transport = when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile data"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "Network"
+        }
+        return if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+            "●  $transport  ·  ONLINE"
+        } else {
+            "●  $transport  ·  CHECK"
+        }
+    }
+
+    private fun hasValidatedInternet(): Boolean {
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = manager.activeNetwork ?: return false
+        val capabilities = manager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::networkBadge.isInitialized) networkBadge.text = networkSummary()
+    }
+
+    private fun bg() = if (lightTheme) Color.rgb(239, 245, 250) else Color.rgb(5, 10, 18)
+    private fun panel() = if (lightTheme) Color.rgb(250, 252, 255) else Color.rgb(15, 26, 41)
+    private fun panelRaised() = if (lightTheme) Color.rgb(232, 241, 249) else Color.rgb(20, 37, 55)
+    private fun stroke() = if (lightTheme) Color.rgb(206, 221, 233) else Color.rgb(45, 72, 94)
+    private fun textColor() = if (lightTheme) Color.rgb(22, 39, 56) else Color.rgb(239, 246, 253)
+    private fun muted() = if (lightTheme) Color.rgb(93, 113, 131) else Color.rgb(151, 171, 190)
+    private fun accent() = if (lightTheme) Color.rgb(29, 139, 177) else Color.rgb(100, 222, 246)
+    private fun accentSurface() = if (lightTheme) Color.rgb(218, 239, 248) else Color.rgb(28, 62, 82)
+    private fun mint() = Color.rgb(111, 226, 190)
+    private fun warm() = Color.rgb(255, 177, 102)
 
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
@@ -501,18 +616,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     companion object {
         private const val VOICE_REQUEST = 4102
         private const val APP_GRID_ID = 0x1D5301
-        private val BG = Color.rgb(5, 11, 20)
-        private val PANEL = Color.rgb(16, 29, 44)
-        private val PANEL_ALT = Color.rgb(23, 40, 58)
-        private val STROKE = Color.rgb(49, 78, 98)
-        private val TEXT = Color.rgb(239, 247, 255)
-        private val MUTED = Color.rgb(150, 171, 191)
-        private val CYAN = Color.rgb(98, 220, 246)
-        private val MINT = Color.rgb(110, 235, 190)
     }
 }
 
-private class SimpleTextWatcher(val changed: (String) -> Unit) : android.text.TextWatcher {
+private class LauncherTextWatcher(private val changed: (String) -> Unit) : android.text.TextWatcher {
     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { changed(s?.toString().orEmpty()) }
     override fun afterTextChanged(s: android.text.Editable?) = Unit

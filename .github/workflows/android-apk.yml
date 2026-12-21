@@ -7,6 +7,7 @@ on:
       - feature/hybrid-ai-pipeline
       - feature/grand-api-secret-manager
       - feature/hybrid-openai-gemini-cloud
+      - feature/1ds3j-ios-ai-experience
   pull_request:
     branches:
       - main
