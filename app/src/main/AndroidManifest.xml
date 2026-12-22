@@ -10,7 +10,7 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
-        android:label="1DS3J"
+        android:label="VELA AI"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".ApiSettingsActivity" android:exported="false" />

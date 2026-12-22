@@ -39,6 +39,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var nav: LinearLayout
     private lateinit var islandTitle: TextView
     private lateinit var islandDetail: TextView
+    private lateinit var islandHint: TextView
+    private var islandExpanded = false
     private lateinit var tts: TextToSpeech
     private var ttsReady = false
     private var speakReplies = true
@@ -63,7 +65,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(BG, Color.rgb(13, 25, 42), BG))
         }
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
-        header.addView(text("1DS3J", 25f, CYAN, true).apply { letterSpacing = .13f }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        header.addView(text("VELA AI", 25f, CYAN, true).apply { letterSpacing = .13f }, LinearLayout.LayoutParams(0, dp(48), 1f))
         header.addView(text("● PERSONAL AI", 10f, MINT, true).apply {
             background = pill(Color.rgb(14, 45, 47), Color.rgb(35, 112, 105))
             setPadding(dp(13), dp(9), dp(13), dp(9))
@@ -76,14 +78,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             background = pill(Color.BLACK, Color.rgb(45, 65, 82))
             setPadding(dp(13), dp(9), dp(13), dp(9))
             isClickable = true
-            setOnClickListener { render(Page.ASSISTANT) }
+            setOnClickListener { clickedView ->
+                islandExpanded = !islandExpanded
+                islandHint.visibility = if (islandExpanded) View.VISIBLE else View.GONE
+                clickedView.animate().scaleX(if (islandExpanded) 1.015f else 1f).scaleY(if (islandExpanded) 1.06f else 1f).setDuration(180).start()
+            }
+            setOnLongClickListener { render(Page.ASSISTANT); true }
         }
         val dot = TextView(this).apply { text = "●"; textSize = 12f; setTextColor(CYAN) }
         island.addView(dot)
         val islandCopy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(9), 0, 0, 0) }
-        islandTitle = text("1DS3J  •  STANDBY", 10f, TEXT, true)
-        islandDetail = text("Tap to talk or type a message", 10f, MUTED, false)
-        islandCopy.addView(islandTitle); islandCopy.addView(islandDetail)
+        islandTitle = text("VELA  •  STANDBY", 10f, TEXT, true)
+        islandDetail = text("Tap to expand live assistant status", 10f, MUTED, false)
+        islandHint = text("Long press to open VELA AI  •  Tap again to collapse", 9f, CYAN, true).apply { visibility = View.GONE }
+        islandCopy.addView(islandTitle); islandCopy.addView(islandDetail); islandCopy.addView(islandHint)
         island.addView(islandCopy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         island.addView(text("⌄", 18f, MUTED, true))
         val islandParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -139,8 +147,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         addText("Your apps, your AI, your command center.", 14f, MUTED, false, dp(14))
 
         val hero = card()
-        hero.addView(text("1DS3J INTELLIGENCE", 11f, CYAN, true))
-        hero.addView(AnimatedOrbView(this), LinearLayout.LayoutParams(dp(190), dp(190)).apply {
+        hero.addView(text("YOUR PERSONAL AI COMPANION", 11f, CYAN, true))
+        hero.addView(FemaleAvatarView(this), LinearLayout.LayoutParams(dp(190), dp(190)).apply {
             gravity = Gravity.CENTER; topMargin = dp(2); bottomMargin = dp(3)
         })
         hero.addView(text("Ready when you are", 21f, TEXT, true).apply { gravity = Gravity.CENTER })
@@ -319,7 +327,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     updateIsland(AssistantState.SPEAKING, "1DS3J REPLIED", reply.take(70))
                     if (speakReplies && ttsReady) tts.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "1ds3j_reply")
                     render(Page.ASSISTANT)
-                    islandTitle.text = "1DS3J  •  READY"
+                    islandTitle.text = "VELA  •  READY"
                     islandDetail.text = "Tap to continue your conversation"
                 }
             } catch (error: Exception) {
@@ -428,7 +436,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun updateIsland(state: AssistantState, title: String, detail: String) {
         AssistantStateBus.set(state)
-        islandTitle.text = "1DS3J  •  $title"
+        islandTitle.text = "VELA  •  $title"
         islandDetail.text = detail
     }
 
