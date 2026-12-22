@@ -78,10 +78,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             background = pill(Color.BLACK, Color.rgb(45, 65, 82))
             setPadding(dp(13), dp(9), dp(13), dp(9))
             isClickable = true
-            setOnClickListener {
+            setOnClickListener { clickedView ->
                 islandExpanded = !islandExpanded
                 islandHint.visibility = if (islandExpanded) View.VISIBLE else View.GONE
-                island.animate().scaleX(if (islandExpanded) 1.015f else 1f).scaleY(if (islandExpanded) 1.06f else 1f).setDuration(180).start()
+                clickedView.animate().scaleX(if (islandExpanded) 1.015f else 1f).scaleY(if (islandExpanded) 1.06f else 1f).setDuration(180).start()
             }
             setOnLongClickListener { render(Page.ASSISTANT); true }
         }
